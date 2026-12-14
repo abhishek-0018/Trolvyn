@@ -1,0 +1,245 @@
+import { useEffect, useState } from 'react';
+import { taskStatusLabel } from './TaskAnalysis';
+import type { RecordedAlert, Task } from './replay';
+
+const istDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', dateStyle: 'short' });
+const istTime = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', timeStyle: 'medium', hourCycle: 'h23' });
+const terminal = new Set(['DONE', 'CANCELED', 'RETURNING', 'FAULT']);
+
+const alertDetails: Record<string, { title: string; cause: string; impact: string }> = {
+  ULD_MISMATCH: {
+    title: 'Wrong ULD scanned', cause: 'The RFID tag at the pickup slot differs from the assigned ULD tag.',
+    impact: 'The tug skips this slot and checks the next one. Pickup may take longer.',
+  },
+  ULD_MISSING: {
+    title: 'Assigned ULD missing', cause: 'The tug checked the baggage slots and found no matching ULD.',
+    impact: 'The tug returns without delivering the load. Ground staff need to locate the ULD before another attempt.',
+  },
+  ENCODER_L_FAULT: {
+    title: 'Tug drive encoder fault', cause: 'The left encoder stopped counting while the right encoder continued.',
+    impact: 'The tug stops and is taken out of operation. An unfinished task waits for another eligible tug.',
+  },
+  OBSTACLE: {
+    title: 'Route blocked', cause: 'The tug detected an obstacle within its configured stopping threshold.',
+    impact: 'The tug pauses and the route is held for dispatch until the blockage clears.',
+  },
+  RFID_FLAG_DISAGREEMENT: {
+    title: 'RFID check disagreement', cause: 'The reported match flag disagrees with the cloud’s tag comparison.',
+    impact: 'The load identity needs checking before treating the pickup as confirmed.',
+  },
+};
+
+export function todaysAlerts(alerts: RecordedAlert[]) {
+  const today = istDay.format(Date.now());
+  return alerts.filter(alert => alert.at && Number.isFinite(Date.parse(alert.at)) && istDay.format(Date.parse(alert.at)) === today);
+}
+
+function AlertAcknowledgment({ alert, enabled }: { alert: RecordedAlert; enabled: boolean }) {
+  const [confirmed, setConfirmed] = useState<{ acknowledged_at: string; acknowledged_by?: string }>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [reauthenticate, setReauthenticate] = useState(false);
+  const acknowledged = alert.acknowledgedAt ?? confirmed?.acknowledged_at;
+  const operator = alert.acknowledgedBy ?? confirmed?.acknowledged_by;
+  async function acknowledge() {
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/alerts/acknowledge', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ seq: alert.seq, trace_id: alert.traceId }),
+      });
+      const result = await response.json();
+      setReauthenticate(response.status === 401);
+      if (!response.ok) throw new Error(result.error ?? 'Could not acknowledge this alert.');
+      setConfirmed(result);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Could not acknowledge this alert.');
+    } finally { setBusy(false); }
+  }
+  return <div className="alert-actions">
+    {acknowledged ? <span>Acknowledged by <strong>{operator ?? 'Operator not recorded'}</strong> at{' '}
+      <time dateTime={acknowledged}>{istTime.format(Date.parse(acknowledged))} IST</time></span>
+      : enabled && alert.traceId && !alert.resolvedAt && <button type="button" className="secondary-action" disabled={busy}
+        onClick={() => void acknowledge()}>{busy ? 'Acknowledging…' : 'Acknowledge alert'}</button>}
+    {error && <p role="alert">{error}</p>}
+    {reauthenticate && <a href="/auth/login">Sign in again</a>}
+  </div>;
+}
+
+export function AlertsPage({ tasks, alerts, canAcknowledge }: {
+  tasks: Task[]; alerts: RecordedAlert[]; canAcknowledge: boolean;
+}) {
+  const [period, setPeriod] = useState('today');
+  const [status, setStatus] = useState<'all' | 'active' | 'resolved'>('all');
+  const today = todaysAlerts(alerts);
+  const byPeriod = period === 'today' ? today : alerts;
+  const shown = byPeriod.filter(alert => status === 'all' || Boolean(alert.resolvedAt) === (status === 'resolved')).sort(
+    (a, b) => Number(Boolean(a.resolvedAt)) - Number(Boolean(b.resolvedAt)));
+  return <>
+    <header className="workspace-title"><div><h1>Alerts</h1><p>Review what happened and what it means for the operation.</p></div></header>
+    <div className="workspace-tabs" aria-label="Alert period">
+      <button aria-pressed={period === 'today'} onClick={() => setPeriod('today')}>Today · IST <span>{today.length}</span></button>
+      <button aria-pressed={period === 'all'} onClick={() => setPeriod('all')}>All history <span>{alerts.length}</span></button>
+    </div>
+    <div className="workspace-tabs" aria-label="Alert status">
+      <button aria-pressed={status === 'all'} onClick={() => setStatus('all')}>All statuses</button>
+      <button aria-pressed={status === 'active'} onClick={() => setStatus('active')}>Active <span>{byPeriod.filter(alert => !alert.resolvedAt).length}</span></button>
+      <button aria-pressed={status === 'resolved'} onClick={() => setStatus('resolved')}>Resolved <span>{byPeriod.filter(alert => alert.resolvedAt).length}</span></button>
+    </div>
+    {!shown.length && <div className="workspace-empty">No alerts match these filters.</div>}
+    <div className="workspace-list">
+      {shown.map(alert => {
+        const task = tasks.find(item => item.task_id === alert.taskId);
+        const explanation = alertDetails[alert.code];
+        const state = task?.status === 'DONE' ? 'Delivered' : task?.status === 'CANCELED' ? 'Canceled'
+          : task?.status === 'RETURNING' ? 'Ended without delivery' : task?.status === 'QUEUED' ? 'Awaiting assignment'
+          : task ? taskStatusLabel(task.status) : undefined;
+        return <details className="workspace-card alert-card" key={`${alert.seq}:${alert.traceId}`}>
+          <summary><span><strong>{explanation?.title ?? alert.code.replaceAll('_', ' ')}</strong>
+            <small>{alert.taskId}{task?.flight_id && ` · ${task.flight_id}`}{task?.stand && ` · ${task.stand}`}</small></span>
+            <span className="alert-state" data-recovered={Boolean(alert.resolvedAt)}>{alert.resolvedAt ? 'Resolved' : 'Active'}</span>
+            {alert.at && Number.isFinite(Date.parse(alert.at)) && <time dateTime={alert.at}>{istTime.format(Date.parse(alert.at))} IST</time>}
+          </summary>
+          <div className="alert-detail">
+            {alert.resolvedAt && <p>Recovery recorded at <time dateTime={alert.resolvedAt}>
+              {istTime.format(Date.parse(alert.resolvedAt))} IST</time></p>}
+            <section><h2>What happened</h2><p>{explanation?.cause ?? 'The tug reported this alert.'}</p></section>
+            <section><h2>Operational impact</h2><p>{explanation?.impact ?? 'Review this task and its latest status.'}</p></section>
+            {state && <p>Current task status <strong>{state}</strong></p>}
+            <AlertAcknowledgment alert={alert} enabled={canAcknowledge} />
+            <a href={`/tracking?task=${encodeURIComponent(alert.taskId)}`}>View task route ↗</a>
+          </div>
+        </details>;
+      })}
+    </div>
+  </>;
+}
+
+type Choice = { tug_id: string; battery_pct: number };
+function Assignment({ task }: { task: Task }) {
+  const [open, setOpen] = useState(false);
+  const [eligible, setEligible] = useState<Choice[]>();
+  const [choice, setChoice] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  const [automatic, setAutomatic] = useState(false);
+  const remaining = Math.max(0, Math.ceil((Date.parse(task.operator_until ?? '') - now) / 1000) || 0);
+  const manual = remaining > 0 && !task.automatic_requested && !automatic;
+  const url = `/api/dispatch?task=${encodeURIComponent(task.task_id)}`;
+
+  useEffect(() => {
+    if (!task.operator_until || automatic || task.automatic_requested) return;
+    const deadline = Date.parse(task.operator_until);
+    const timer = window.setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= deadline) window.clearInterval(timer);
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [task.operator_until, automatic, task.automatic_requested]);
+
+  useEffect(() => {
+    if (!open || !manual) return;
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const response = await fetch(url, { signal: controller.signal });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error ?? 'Unable to load available tugs.');
+        if (controller.signal.aborted) return;
+        setEligible(body.eligible);
+        setChoice(value => body.eligible.some((tug: Choice) => tug.tug_id === value) ? value : '');
+      } catch (error) {
+        if (!controller.signal.aborted) setError(error instanceof Error ? error.message : 'Unable to load available tugs.');
+      }
+    }
+    void load();
+    const timer = window.setInterval(() => void load(), 4000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [open, manual, url]);
+
+  async function update(action: 'assign' | 'auto', value?: string) {
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, value }),
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error ?? 'Dispatch could not be updated.');
+      setOpen(false);
+      if (action === 'auto') setAutomatic(true);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Dispatch could not be updated.');
+    } finally { setBusy(false); }
+  }
+
+  return <div className="inline-dispatch">
+    {manual ? <div className="inline-actions">
+      <button type="button" className="primary-action" aria-expanded={open} onClick={() => { setError(''); setOpen(!open); }}>Choose tug</button>
+      <button type="button" className="secondary-action" disabled={busy} onClick={() => void update('auto')}>Use automatic assignment</button>
+      <span className="assignment-clock">{remaining} s to choose</span>
+    </div> : <p className="task-note">Waiting for an eligible tug. The planner will assign one automatically.</p>}
+    {open && manual && <div className="assignment-choice">
+      {eligible?.length ? <><label>Available tugs<select value={choice} onChange={event => setChoice(event.target.value)}>
+        <option value="">Select a tug</option>
+        {eligible.map(tug => <option value={tug.tug_id} key={tug.tug_id}>{tug.tug_id} · {tug.battery_pct}% battery</option>)}
+      </select></label><button className="primary-action" onClick={() => void update('assign', choice)} disabled={!choice || busy}>Assign tug</button></>
+        : <span>{eligible ? 'No eligible tugs right now.' : 'Checking availability…'}</span>}
+    </div>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
+
+const filters = [
+  ['attention', 'Needs attention'], ['assigned', 'Assigned'], ['pending', 'Waiting'],
+  ['done', 'Delivered'], ['all', 'All'],
+] as const;
+type Filter = typeof filters[number][0];
+
+export function TasksOverview({ tasks, alerts, canDispatch }: { tasks: Task[]; alerts: RecordedAlert[]; canDispatch: boolean }) {
+  const [filter, setFilter] = useState<Filter>('attention');
+  const today = todaysAlerts(alerts);
+  const todayTasks = new Set(today.map(alert => alert.taskId));
+  const groups = {
+    attention: tasks.filter(task => task.status === 'QUEUED' || task.status === 'CANCELED' || todayTasks.has(task.task_id)
+      || ['RETURNING', 'FAULT', 'BLOCKED'].includes(task.status)),
+    assigned: tasks.filter(task => task.tug_id && !terminal.has(task.status)),
+    pending: tasks.filter(task => task.status === 'QUEUED'),
+    done: tasks.filter(task => task.status === 'DONE'),
+    all: tasks,
+  };
+  const shown = [...groups[filter]].sort((a, b) => Number(b.status === 'QUEUED') - Number(a.status === 'QUEUED'));
+  return <>
+    <header className="workspace-title"><div><h1>Tasks overview</h1><p>Review exceptions, assign waiting tasks, and follow active movements.</p></div></header>
+    <div className="attention-banner">
+      <div><strong>{today.length ? `${today.length} alert${today.length === 1 ? '' : 's'} today` : 'No alerts today'}</strong>
+        <p>{todayTasks.size} affected {todayTasks.size === 1 ? 'task' : 'tasks'} · India Standard Time</p></div>
+      <a className="primary-action" href="/alerts">View today’s alerts →</a>
+    </div>
+    <div className="workspace-tabs" aria-label="Task status filter">
+      {filters.map(([id, label]) => <button key={id} aria-pressed={filter === id} onClick={() => setFilter(id)}>
+        {label} <span>{groups[id].length}</span></button>)}
+    </div>
+    {!shown.length && <div className="workspace-empty">{tasks.length ? 'No tasks in this view.' : 'Waiting for flight tasks.'}
+      {filter === 'attention' && tasks.length > 0 && <button className="secondary-action" onClick={() => setFilter('all')}>View all tasks</button>}</div>}
+    <div className="workspace-list">
+      {shown.map(task => <article className="workspace-card task-item" key={task.task_id}>
+        <div className="task-item-main">
+          <div><h2>{task.flight_id ?? task.task_id}</h2><p>{task.task_id} · {task.uld_id ?? 'ULD pending'}</p></div>
+          <div className="task-movement"><strong>{task.operation === 'ARRIVAL' ? task.stand : task.collection} → {task.operation === 'ARRIVAL' ? task.collection : task.stand}</strong>
+            <small>{task.tug_id ?? 'Unassigned'}</small></div>
+          <span className="tug-status" data-state={task.status}>{taskStatusLabel(task.status)}</span>
+        </div>
+        {task.cancel_reason && <p className="task-note">{task.cancel_reason}</p>}
+        {task.status === 'QUEUED' && canDispatch && <Assignment task={task} />}
+        <div className="task-links">
+          {task.tug_id && <a href={`/tracking?task=${encodeURIComponent(task.task_id)}`}>Track task ↗</a>}
+          {todayTasks.has(task.task_id) && <a href="/alerts">Review today’s alerts ↗</a>}
+        </div>
+      </article>)}
+    </div>
+  </>;
+}

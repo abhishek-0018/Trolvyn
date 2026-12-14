@@ -1,0 +1,32 @@
+{
+  "data_source": "SIMULATED",
+  "seed": 2026,
+  "train_dispatches": 900,
+  "train_eligible_candidates": 1387,
+  "validation": {
+    "actual_completion_sec_mae": 8.014,
+    "actual_energy_pct_mae": 0.486,
+    "model_miss_rate": 0.2836,
+    "model_mean_completion_sec": 187.76,
+    "model_mean_energy_pct": 8.798,
+    "rule_miss_rate": 0.2836,
+    "rule_mean_completion_sec": 187.43,
+    "rule_mean_energy_pct": 8.823,
+    "dispatches": 300,
+    "eligible_candidates": 458,
+    "no_eligible_dispatches": 32
+  },
+  "test": {
+    "actual_completion_sec_mae": 7.9,
+    "actual_energy_pct_mae": 0.466,
+    "model_miss_rate": 0.316,
+    "model_mean_completion_sec": 189.62,
+    "model_mean_energy_pct": 8.706,
+    "rule_miss_rate": 0.316,
+    "rule_mean_completion_sec": 189.44,
+    "rule_mean_energy_pct": 8.731,
+    "dispatches": 300,
+    "eligible_candidates": 480,
+    "no_eligible_dispatches": 31
+  }
+}

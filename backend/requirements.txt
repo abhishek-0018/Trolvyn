@@ -1,0 +1,3 @@
+websockets>=15,<17
+boto3>=1.42,<2
+PyJWT[crypto]>=2.10,<3

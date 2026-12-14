@@ -1,0 +1,398 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: TROLVYN single-run lab on EC2 with AWS IoT Core telemetry.
+
+Parameters:
+  VpcId: { Type: 'AWS::EC2::VPC::Id' }
+  AppSubnetId: { Type: 'AWS::EC2::Subnet::Id' }
+  CloudFrontPrefixListId: { Type: String, AllowedPattern: 'pl-[a-f0-9]+' }
+  CognitoDomainPrefix: { Type: String }
+  ArtifactBucket: { Type: String, AllowedPattern: '[a-z0-9][a-z0-9.-]+' }
+  ReleaseKey: { Type: String, AllowedPattern: '[a-zA-Z0-9/_.-]+' }
+  FlightTokenParameter: { Type: String, AllowedPattern: '/[a-zA-Z0-9/_.-]+' }
+  DeviceCertificateArn: { Type: String }
+  IotEndpoint: { Type: String, AllowedPattern: '[a-zA-Z0-9.-]+' }
+  IotRulePrefix: { Type: String, Default: trolvyn_lab, AllowedPattern: '[A-Za-z0-9_]{1,100}' }
+  BudgetEmail: { Type: String }
+  MonthlyBudgetUsd: { Type: Number, Default: 50, MinValue: 1 }
+  InstanceType: { Type: String, Default: t3.micro, AllowedValues: [t3.micro, t3.small] }
+  ImageId:
+    Type: 'AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>'
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  PythonRuntime:
+    Type: String
+    Default: python3.15
+
+Resources:
+  Flights:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: id, AttributeType: S }]
+      KeySchema: [{ AttributeName: id, KeyType: HASH }]
+
+  Tasks:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: id, AttributeType: S }]
+      KeySchema: [{ AttributeName: id, KeyType: HASH }]
+
+  Telemetry:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: id, AttributeType: S }]
+      KeySchema: [{ AttributeName: id, KeyType: HASH }]
+
+  Alerts:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: id, AttributeType: S }]
+      KeySchema: [{ AttributeName: id, KeyType: HASH }]
+
+  Positions:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: id, AttributeType: S }]
+      KeySchema: [{ AttributeName: id, KeyType: HASH }]
+
+  Trace:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: run, AttributeType: S }
+        - { AttributeName: seq, AttributeType: N }
+      KeySchema:
+        - { AttributeName: run, KeyType: HASH }
+        - { AttributeName: seq, KeyType: RANGE }
+
+  IoTDeadLetter:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 604800
+
+  TelemetryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-iot'
+      CodeUri: .build/lambda/
+      Runtime: !Ref PythonRuntime
+      Handler: backend.iot_handler.handler
+      MemorySize: 128
+      Timeout: 20
+      DeadLetterQueue: { Type: SQS, TargetArn: !GetAtt IoTDeadLetter.Arn }
+      Environment:
+        Variables:
+          TROLVYN_TASKS_TABLE: !Ref Tasks
+          TROLVYN_TELEMETRY_TABLE: !Ref Telemetry
+          TROLVYN_ALERTS_TABLE: !Ref Alerts
+          TROLVYN_POSITIONS_TABLE: !Ref Positions
+          TROLVYN_TRACE_TABLE: !Ref Trace
+      Role: !GetAtt TelemetryRole.Arn
+
+  TelemetryLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-iot'
+      RetentionInDays: 7
+
+  TelemetryRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: 'sts:AssumeRole' }]
+      Policies:
+        - PolicyName: telemetry
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem]
+                Resource: [!GetAtt Tasks.Arn, !GetAtt Telemetry.Arn, !GetAtt Positions.Arn, !GetAtt Trace.Arn]
+              - { Effect: Allow, Action: 'dynamodb:Scan', Resource: !GetAtt Telemetry.Arn }
+              - { Effect: Allow, Action: 'dynamodb:PutItem', Resource: !GetAtt Alerts.Arn }
+              - { Effect: Allow, Action: 'sqs:SendMessage', Resource: !GetAtt IoTDeadLetter.Arn }
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-iot:log-stream:*'
+
+  DataRule:
+    Type: AWS::IoT::TopicRule
+    DependsOn: [DataInvoke, TelemetryLogs]
+    Properties:
+      RuleName: !Sub '${IotRulePrefix}_data'
+      TopicRulePayload:
+        AwsIotSqlVersion: '2016-03-23'
+        RuleDisabled: false
+        Sql: "SELECT encode(*, 'base64') AS data, topic(2) AS tug_id, topic(3) AS channel FROM 'trolvyn/+/data' WHERE topic(2) = 'T01' OR topic(2) = 'T02' OR topic(2) = 'T03'"
+        Actions: [{ Lambda: { FunctionArn: !GetAtt TelemetryFunction.Arn } }]
+  AckRule:
+    Type: AWS::IoT::TopicRule
+    DependsOn: [AckInvoke, TelemetryLogs]
+    Properties:
+      RuleName: !Sub '${IotRulePrefix}_ack'
+      TopicRulePayload:
+        AwsIotSqlVersion: '2016-03-23'
+        RuleDisabled: false
+        Sql: "SELECT encode(*, 'base64') AS data, topic(2) AS tug_id, topic(3) AS channel FROM 'trolvyn/+/ack' WHERE topic(2) = 'T01' OR topic(2) = 'T02' OR topic(2) = 'T03'"
+        Actions: [{ Lambda: { FunctionArn: !GetAtt TelemetryFunction.Arn } }]
+  DataInvoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref TelemetryFunction
+      Principal: iot.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${IotRulePrefix}_data'
+  AckInvoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref TelemetryFunction
+      Principal: iot.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${IotRulePrefix}_ack'
+
+  Tug:
+    Type: AWS::IoT::Thing
+    Properties: { ThingName: T01 }
+  TugPolicy:
+    Type: AWS::IoT::Policy
+    Properties:
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: 'iot:Connect'
+            Resource: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:client/T01'
+          - Effect: Allow
+            Action: 'iot:Publish'
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/trolvyn/T01/data'
+              - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/trolvyn/T01/ack'
+          - Effect: Allow
+            Action: 'iot:Receive'
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/trolvyn/T01/task'
+              - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/trolvyn/T01/command'
+          - Effect: Allow
+            Action: 'iot:Subscribe'
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/trolvyn/T01/task'
+              - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/trolvyn/T01/command'
+  TugPolicyAttachment:
+    Type: AWS::IoT::PolicyPrincipalAttachment
+    Properties: { PolicyName: !Ref TugPolicy, Principal: !Ref DeviceCertificateArn }
+  TugCertificateAttachment:
+    Type: AWS::IoT::ThingPrincipalAttachment
+    Properties: { ThingName: !Ref Tug, Principal: !Ref DeviceCertificateArn }
+
+  DashboardUsers:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub '${AWS::StackName}-operators'
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AdminCreateUserConfig: { AllowAdminCreateUserOnly: true }
+  DashboardLogin:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties: { Domain: !Ref CognitoDomainPrefix, UserPoolId: !Ref DashboardUsers }
+  DashboardAdmins:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { GroupName: trolvyn-admin, UserPoolId: !Ref DashboardUsers }
+  DashboardClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref DashboardUsers
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email]
+      CallbackURLs: [!Sub 'https://${Dashboard.DomainName}/auth/callback']
+      SupportedIdentityProviders: [COGNITO]
+      PreventUserExistenceErrors: ENABLED
+
+  DashboardAuthConfig:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/trolvyn/${AWS::StackName}/dashboard-auth'
+      Type: String
+      Value: !Sub |
+        {"site":"https://${Dashboard.DomainName}","issuer":"https://${DashboardLogin}.auth.${AWS::Region}.amazoncognito.com","client_id":"${DashboardClient}","token_issuer":"https://cognito-idp.${AWS::Region}.${AWS::URLSuffix}/${DashboardUsers}","admin_group":"trolvyn-admin"}
+
+  AppSecurity:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: EC2 app receives only CloudFront origin traffic
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 8080, ToPort: 8080, SourcePrefixListId: !Ref CloudFrontPrefixListId }
+
+  OriginSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      GenerateSecretString:
+        PasswordLength: 48
+        ExcludePunctuation: true
+        IncludeSpace: false
+
+  Dashboard:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        HttpVersion: http2
+        DefaultRootObject: index.html
+        ViewerCertificate: { CloudFrontDefaultCertificate: true }
+        Origins:
+          - Id: trolvyn-ec2
+            DomainName: !GetAtt AppAlertIdentityInstance.PublicDnsName
+            CustomOriginConfig: { HTTPPort: 8080, OriginProtocolPolicy: http-only }
+            OriginCustomHeaders:
+              - HeaderName: X-Trolvyn-Origin
+                HeaderValue: !Sub '{{resolve:secretsmanager:${OriginSecret}:SecretString}}'
+        DefaultCacheBehavior:
+          TargetOriginId: trolvyn-ec2
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+          CachedMethods: [GET, HEAD]
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+
+  AppLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub '/trolvyn/${AWS::StackName}/ec2', RetentionInDays: 7 }
+  DispatchAudit:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: stream, AttributeType: S }
+        - { AttributeName: audit_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: stream, KeyType: HASH }
+        - { AttributeName: audit_id, KeyType: RANGE }
+  AppRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: ec2.amazonaws.com }, Action: 'sts:AssumeRole' }]
+      Policies:
+        - PolicyName: app
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: 's3:GetObject'
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucket}/${ReleaseKey}'
+              - Effect: Allow
+                Action: 'ssm:GetParameter'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${FlightTokenParameter}'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/trolvyn/${AWS::StackName}/dashboard-auth'
+              - { Effect: Allow, Action: 'secretsmanager:GetSecretValue', Resource: !Ref OriginSecret }
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem]
+                Resource: [!GetAtt Flights.Arn, !GetAtt Tasks.Arn, !GetAtt Trace.Arn, !GetAtt Alerts.Arn]
+              - { Effect: Allow, Action: 'dynamodb:Scan', Resource: !GetAtt Flights.Arn }
+              - { Effect: Allow, Action: 'dynamodb:Query', Resource: !GetAtt Trace.Arn }
+              - { Effect: Allow, Action: [dynamodb:PutItem, dynamodb:Query], Resource: !GetAtt DispatchAudit.Arn }
+              - { Effect: Allow, Action: 'dynamodb:ConditionCheckItem', Resource: !GetAtt Trace.Arn }
+              - Effect: Allow
+                Action: 'dynamodb:Scan'
+                Resource: [!GetAtt Tasks.Arn, !GetAtt Telemetry.Arn, !GetAtt Alerts.Arn, !GetAtt Positions.Arn]
+              - Effect: Allow
+                Action: 'dynamodb:BatchWriteItem'
+                Resource: [!GetAtt Flights.Arn, !GetAtt Tasks.Arn, !GetAtt Telemetry.Arn,
+                           !GetAtt Alerts.Arn, !GetAtt Positions.Arn, !GetAtt Trace.Arn, !GetAtt DispatchAudit.Arn]
+              - { Effect: Allow, Action: 'dynamodb:UpdateItem', Resource: !GetAtt Trace.Arn }
+              - Effect: Allow
+                Action: 'iot:Publish'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/trolvyn/T01/data'
+                  - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/trolvyn/T02/data'
+                  - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/trolvyn/T03/data'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogStreams]
+                Resource: !GetAtt AppLogs.Arn
+  AppProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: { Roles: [!Ref AppRole] }
+  AppAlertIdentityInstance:
+    Type: AWS::EC2::Instance
+    CreationPolicy:
+      ResourceSignal: { Count: 1, Timeout: PT20M }
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref AppProfile
+      MetadataOptions: { HttpTokens: required, HttpEndpoint: enabled }
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          AssociatePublicIpAddress: true
+          SubnetId: !Ref AppSubnetId
+          GroupSet: [!Ref AppSecurity]
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeSize: 12, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+      Tags: [{ Key: Name, Value: !Sub '${AWS::StackName}-app' }]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          dnf install -y aws-cfn-bootstrap
+          trap '/opt/aws/bin/cfn-signal -e $? --stack "${AWS::StackName}" --resource AppAlertIdentityInstance --region "${AWS::Region}"' EXIT
+          export AWS_DEFAULT_REGION='${AWS::Region}'
+          install -d /opt/trolvyn
+          aws s3 cp 's3://${ArtifactBucket}/${ReleaseKey}' /opt/trolvyn/release.tar.gz
+          tar -xzf /opt/trolvyn/release.tar.gz -C /opt/trolvyn
+          install -d -m 0700 /etc/trolvyn
+          cat > /etc/trolvyn/settings <<'SETTINGS'
+          AWS_DEFAULT_REGION=${AWS::Region}
+          TROLVYN_STORAGE=dynamodb
+          TROLVYN_FLIGHTS_TABLE=${Flights}
+          TROLVYN_TASKS_TABLE=${Tasks}
+          TROLVYN_TELEMETRY_TABLE=${Telemetry}
+          TROLVYN_ALERTS_TABLE=${Alerts}
+          TROLVYN_POSITIONS_TABLE=${Positions}
+          TROLVYN_TRACE_TABLE=${Trace}
+          TROLVYN_DISPATCH_AUDIT_TABLE=${DispatchAudit}
+          TROLVYN_SHADOW_MODEL=/opt/trolvyn/ml/output/trolvyn-dispatch.joblib
+          TROLVYN_TOKEN_PARAMETER=${FlightTokenParameter}
+          TROLVYN_IOT_ENDPOINT=${IotEndpoint}
+          TROLVYN_LOG_GROUP=${AppLogs}
+          TROLVYN_ORIGIN_SECRET_ARN=${OriginSecret}
+          TROLVYN_AUTH_PARAMETER=/trolvyn/${AWS::StackName}/dashboard-auth
+          SETTINGS
+          chmod 0600 /etc/trolvyn/settings
+          bash /opt/trolvyn/infra/bootstrap.sh
+
+  Budget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub '${AWS::StackName}-monthly-account-spend'
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: { Amount: !Ref MonthlyBudgetUsd, Unit: USD }
+      NotificationsWithSubscribers:
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 80, ThresholdType: PERCENTAGE }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref BudgetEmail }]
+
+Outputs:
+  SiteUrl: { Value: !Sub 'https://${Dashboard.DomainName}/' }
+  FlightApiUrl: { Value: !Sub 'https://${Dashboard.DomainName}/api/flights' }
+  TugApiUrl: { Value: !Sub 'https://${Dashboard.DomainName}/api/telemetry' }
+  WebSocketUrl: { Value: !Sub 'wss://${Dashboard.DomainName}/live' }
+  IotEndpoint: { Value: !Ref IotEndpoint }
+  IotDataTopic: { Value: trolvyn/T01/data }
+  UserPoolId: { Value: !Ref DashboardUsers }
+  InstanceId: { Value: !Ref AppAlertIdentityInstance }
+  AdminUrl: { Value: !Sub 'https://${Dashboard.DomainName}/admin' }

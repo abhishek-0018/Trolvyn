@@ -1,0 +1,21 @@
+[Unit]
+Description=TROLVYN Python HTTP and WebSocket application
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=trolvyn
+Group=trolvyn
+WorkingDirectory=/opt/trolvyn
+EnvironmentFile=/etc/trolvyn/settings
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/trolvyn/venv/bin/python -B -m backend.http_server
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+StandardOutput=append:/var/log/trolvyn/backend.log
+StandardError=inherit
+
+[Install]
+WantedBy=multi-user.target

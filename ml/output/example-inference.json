@@ -1,0 +1,54 @@
+[
+  {
+    "candidate": {
+      "tug_id": "T02",
+      "available": 1,
+      "faulted": 0,
+      "charging": 0,
+      "route_open": 1,
+      "tug_zone": "A1",
+      "battery_pct": 70.9,
+      "est_post_job_pct": 59.2,
+      "task_type": "ARRIVAL",
+      "pickup_zone": "A3",
+      "dropoff_zone": "BHS01",
+      "priority": 2.0,
+      "ready_in_sec": 0.0,
+      "deadline_in_sec": 403.0,
+      "travel_to_pickup_sec": 45.2,
+      "loaded_travel_sec": 99.4,
+      "congested_segments": 0.0,
+      "dist_to_charger_m": 57.0
+    },
+    "predictions": {
+      "actual_completion_sec": 197.29238734182482,
+      "actual_energy_pct": 10.299510921139044
+    }
+  },
+  {
+    "candidate": {
+      "tug_id": "T01",
+      "available": 1,
+      "faulted": 0,
+      "charging": 0,
+      "route_open": 1,
+      "tug_zone": "A1",
+      "battery_pct": 89.8,
+      "est_post_job_pct": 78.1,
+      "task_type": "ARRIVAL",
+      "pickup_zone": "A3",
+      "dropoff_zone": "BHS01",
+      "priority": 2.0,
+      "ready_in_sec": 0.0,
+      "deadline_in_sec": 403.0,
+      "travel_to_pickup_sec": 43.2,
+      "loaded_travel_sec": 107.3,
+      "congested_segments": 1.0,
+      "dist_to_charger_m": 57.0
+    },
+    "predictions": {
+      "actual_completion_sec": 220.84401104451092,
+      "actual_energy_pct": 10.740190973609726
+    }
+  }
+]

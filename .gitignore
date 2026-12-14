@@ -1,0 +1,7 @@
+__pycache__/
+backend/.deps/
+frontend/node_modules/
+frontend/dist/
+infra/.deps/
+infra/.build/
+device/certs/

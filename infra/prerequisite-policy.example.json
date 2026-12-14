@@ -1,0 +1,61 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CreateArtifactBucketInMumbai",
+      "Effect": "Allow",
+      "Action": "s3:CreateBucket",
+      "Resource": "arn:aws:s3:::ARTIFACT_BUCKET",
+      "Condition": {
+        "StringEquals": {
+          "s3:LocationConstraint": "ap-south-1"
+        }
+      }
+    },
+    {
+      "Sid": "ConfigureArtifactBucketProtection",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutBucketPublicAccessBlock",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:PutEncryptionConfiguration",
+        "s3:GetEncryptionConfiguration"
+      ],
+      "Resource": "arn:aws:s3:::ARTIFACT_BUCKET"
+    },
+    {
+      "Sid": "CreateProjectFlightToken",
+      "Effect": "Allow",
+      "Action": "ssm:PutParameter",
+      "Resource": "arn:aws:ssm:ap-south-1:ACCOUNT_ID:parameter/trolvyn/step4/flight-token",
+      "Condition": {
+        "StringEqualsIfExists": {
+          "ssm:Overwrite": "false"
+        }
+      }
+    },
+    {
+      "Sid": "RegisterDeviceCertificateFromPublicCsr",
+      "Effect": "Allow",
+      "Action": "iot:CreateCertificateFromCsr",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "ap-south-1"
+        }
+      }
+    },
+    {
+      "Sid": "VerifyProjectDeviceAndCertificate",
+      "Effect": "Allow",
+      "Action": "iot:DescribeCertificate",
+      "Resource": "arn:aws:iot:ap-south-1:ACCOUNT_ID:cert/*"
+    },
+    {
+      "Sid": "CheckWhetherThingT01AlreadyExists",
+      "Effect": "Allow",
+      "Action": "iot:DescribeThing",
+      "Resource": "arn:aws:iot:ap-south-1:ACCOUNT_ID:thing/T01"
+    }
+  ]
+}

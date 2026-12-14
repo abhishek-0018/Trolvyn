@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "model_version": "synthetic-rf-v1",
+  "python_version": "3.13.5",
+  "sklearn_version": "1.10.0",
+  "joblib_version": "1.6.0",
+  "features": [
+    {
+      "name": "tug_zone",
+      "type": "category"
+    },
+    {
+      "name": "battery_pct",
+      "type": "number"
+    },
+    {
+      "name": "est_post_job_pct",
+      "type": "number"
+    },
+    {
+      "name": "task_type",
+      "type": "category"
+    },
+    {
+      "name": "pickup_zone",
+      "type": "category"
+    },
+    {
+      "name": "dropoff_zone",
+      "type": "category"
+    },
+    {
+      "name": "priority",
+      "type": "number"
+    },
+    {
+      "name": "ready_in_sec",
+      "type": "number"
+    },
+    {
+      "name": "deadline_in_sec",
+      "type": "number"
+    },
+    {
+      "name": "travel_to_pickup_sec",
+      "type": "number"
+    },
+    {
+      "name": "loaded_travel_sec",
+      "type": "number"
+    },
+    {
+      "name": "congested_segments",
+      "type": "number"
+    },
+    {
+      "name": "dist_to_charger_m",
+      "type": "number"
+    }
+  ],
+  "categories": {
+    "task_type": [
+      "ARRIVAL",
+      "DEPARTURE"
+    ],
+    "zones": [
+      "TUG_STAND",
+      "CHARGER",
+      "BHS01",
+      "A1",
+      "A2",
+      "A3"
+    ]
+  },
+  "eligibility_fields": [
+    "available",
+    "faulted",
+    "charging",
+    "route_open"
+  ],
+  "minimum_est_post_job_battery_pct": 20,
+  "targets": {
+    "actual_completion_sec": "seconds since dispatch",
+    "actual_energy_pct": "battery percentage points"
+  }
+}
