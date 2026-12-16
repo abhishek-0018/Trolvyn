@@ -338,8 +338,9 @@ def apply_tug_row(store: Store, row, payload: str, *, protocol, via_iot, receive
                   "failed_tugs": [*task.get("failed_tugs", []), row["tug_id"]]}
         store.put("Tasks", (task_id,), queued)
         entries.append(trace_hop(store, trace_id, task_id, "Telemetry processor", "Tasks",
-                                 "Storage", ("task_id", "tug_id", "status"),
-                                 {"task_id": task_id, "tug_id": None, "status": "QUEUED"}, ts))
+                                 "Storage", ("task_id", "tug_id", "status", "failed_tugs"),
+                                 {"task_id": task_id, "tug_id": None, "status": "QUEUED",
+                                  "failed_tugs": queued["failed_tugs"]}, ts))
     elif not late and not former_fault and status not in CHARGE_STATES:
         task_status = "DONE" if delivered_return or (status == "FAULT" and task["status"] == "DONE") else status
         if status == "SCANNING" and "ULD_MISSING" in alerts:

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { taskStatusLabel } from './TaskAnalysis';
+import { faultReassignment, taskStatusLabel } from './TaskAnalysis';
 import type { RecordedAlert, Task } from './replay';
 
 const istDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', dateStyle: 'short' });
@@ -63,7 +63,7 @@ function AlertAcknowledgment({ alert, enabled }: { alert: RecordedAlert; enabled
       : enabled && alert.traceId && !alert.resolvedAt && <button type="button" className="secondary-action" disabled={busy}
         onClick={() => void acknowledge()}>{busy ? 'Acknowledging…' : 'Acknowledge alert'}</button>}
     {error && <p role="alert">{error}</p>}
-    {reauthenticate && <a href="/auth/login">Sign in again</a>}
+    {reauthenticate && <a href="/signin">Sign in again</a>}
   </div>;
 }
 
@@ -177,44 +177,73 @@ function Assignment({ task }: { task: Task }) {
   }
 
   return <div className="inline-dispatch">
-    {manual ? <div className="inline-actions">
-      <button type="button" className="primary-action" aria-expanded={open} onClick={() => { setError(''); setOpen(!open); }}>Choose tug</button>
-      <button type="button" className="secondary-action" disabled={busy} onClick={() => void update('auto')}>Use automatic assignment</button>
-      <span className="assignment-clock">{remaining} s to choose</span>
-    </div> : <p className="task-note">Waiting for an eligible tug. The planner will assign one automatically.</p>}
-    {open && manual && <div className="assignment-choice">
-      {eligible?.length ? <><label>Available tugs<select value={choice} onChange={event => setChoice(event.target.value)}>
-        <option value="">Select a tug</option>
-        {eligible.map(tug => <option value={tug.tug_id} key={tug.tug_id}>{tug.tug_id} · {tug.battery_pct}% battery</option>)}
-      </select></label><button className="primary-action" onClick={() => void update('assign', choice)} disabled={!choice || busy}>Assign tug</button></>
-        : <span>{eligible ? 'No eligible tugs right now.' : 'Checking availability…'}</span>}
-    </div>}
+    {manual ? <>
+      {open && <div className="assignment-choice">
+        {eligible?.length ? <label>Available tugs<select value={choice} disabled={busy} onChange={event => setChoice(event.target.value)}>
+          <option value="">Select a tug</option>
+          {eligible.map(tug => <option value={tug.tug_id} key={tug.tug_id}>{tug.tug_id} · {tug.battery_pct}% battery</option>)}
+        </select></label> : <span>{eligible ? 'No eligible tugs right now.' : 'Checking availability…'}</span>}
+      </div>}
+      <div className="inline-actions">
+        <div className="assignment-controls">
+          {open ? <button type="button" className="primary-action" onClick={() => void update('assign', choice)}
+            disabled={!choice || busy}>Assign tug</button>
+            : <button type="button" className="primary-action" aria-expanded={false}
+              onClick={() => { setError(''); setOpen(true); }}>Assign tug</button>}
+          <span className="assignment-clock">{remaining} s to choose</span>
+        </div>
+        <button type="button" className="secondary-action" disabled={busy} onClick={() => void update('auto')}>Use automatic assignment</button>
+      </div>
+    </> : <p className="task-note">Waiting for an eligible tug. The planner will assign one automatically.</p>}
     {error && <p role="alert">{error}</p>}
   </div>;
 }
 
 const filters = [
-  ['attention', 'Needs attention'], ['assigned', 'Assigned'], ['pending', 'Waiting'],
-  ['done', 'Delivered'], ['all', 'All'],
+  ['all', 'All'], ['attention', 'Needs attention'], ['assigned', 'Assigned'], ['pending', 'Waiting'],
 ] as const;
 type Filter = typeof filters[number][0];
 
+function taskPriority(task: Task, activeAlerts: Set<string>) {
+  if (task.status === 'FAULT') return 0;
+  if (task.status === 'QUEUED') return 1;
+  if (activeAlerts.has(task.task_id) || ['RETURNING', 'CANCELED', 'BLOCKED'].includes(task.status)) return 2;
+  return 3;
+}
+
 export function TasksOverview({ tasks, alerts, canDispatch }: { tasks: Task[]; alerts: RecordedAlert[]; canDispatch: boolean }) {
-  const [filter, setFilter] = useState<Filter>('attention');
+  const [filter, setFilter] = useState<Filter>('all');
   const today = todaysAlerts(alerts);
   const todayTasks = new Set(today.map(alert => alert.taskId));
+  const activeAlerts = new Set(alerts.filter(alert => !alert.resolvedAt).map(alert => alert.taskId));
+  const completed = tasks.filter(task => task.status === 'DONE');
+  const open = tasks.filter(task => task.status !== 'DONE');
   const groups = {
-    attention: tasks.filter(task => task.status === 'QUEUED' || task.status === 'CANCELED' || todayTasks.has(task.task_id)
-      || ['RETURNING', 'FAULT', 'BLOCKED'].includes(task.status)),
-    assigned: tasks.filter(task => task.tug_id && !terminal.has(task.status)),
-    pending: tasks.filter(task => task.status === 'QUEUED'),
-    done: tasks.filter(task => task.status === 'DONE'),
-    all: tasks,
+    attention: open.filter(task => taskPriority(task, activeAlerts) < 3),
+    assigned: open.filter(task => task.tug_id && !terminal.has(task.status)),
+    pending: open.filter(task => task.status === 'QUEUED'),
+    all: open,
   };
-  const shown = [...groups[filter]].sort((a, b) => Number(b.status === 'QUEUED') - Number(a.status === 'QUEUED'));
+  const shown = [...groups[filter]].sort((a, b) => taskPriority(a, activeAlerts) - taskPriority(b, activeAlerts));
+  const taskCard = (task: Task) => <article className="workspace-card task-item" key={task.task_id}
+    data-status={task.status}>
+    <div className="task-item-main">
+      <div><h2>{task.flight_id ?? task.task_id}</h2><p><strong className="task-reference">{task.task_id}</strong> · {task.uld_id ?? 'ULD pending'}</p></div>
+      <div className="task-movement"><strong>{task.operation === 'ARRIVAL' ? task.stand : task.collection} → {task.operation === 'ARRIVAL' ? task.collection : task.stand}</strong>
+        <small>{task.tug_id ?? 'Unassigned'}</small></div>
+      <span className="tug-status" data-state={task.status}>{taskStatusLabel(task.status)}</span>
+    </div>
+    {task.cancel_reason && <p className="task-note">{task.cancel_reason}</p>}
+    {task.failed_tugs?.length ? <p className="task-note">{faultReassignment(task)}</p> : null}
+    {task.status === 'QUEUED' && canDispatch && <Assignment task={task} />}
+    <div className="task-links">
+      {task.tug_id && <a href={`/tracking?task=${encodeURIComponent(task.task_id)}`}>Track task ↗</a>}
+      {todayTasks.has(task.task_id) && <a href="/alerts">Review today’s alerts ↗</a>}
+    </div>
+  </article>;
   return <>
     <header className="workspace-title"><div><h1>Tasks overview</h1><p>Review exceptions, assign waiting tasks, and follow active movements.</p></div></header>
-    <div className="attention-banner">
+    <div className="attention-banner" data-has-alerts={today.length > 0}>
       <div><strong>{today.length ? `${today.length} alert${today.length === 1 ? '' : 's'} today` : 'No alerts today'}</strong>
         <p>{todayTasks.size} affected {todayTasks.size === 1 ? 'task' : 'tasks'} · India Standard Time</p></div>
       <a className="primary-action" href="/alerts">View today’s alerts →</a>
@@ -223,23 +252,11 @@ export function TasksOverview({ tasks, alerts, canDispatch }: { tasks: Task[]; a
       {filters.map(([id, label]) => <button key={id} aria-pressed={filter === id} onClick={() => setFilter(id)}>
         {label} <span>{groups[id].length}</span></button>)}
     </div>
-    {!shown.length && <div className="workspace-empty">{tasks.length ? 'No tasks in this view.' : 'Waiting for flight tasks.'}
-      {filter === 'attention' && tasks.length > 0 && <button className="secondary-action" onClick={() => setFilter('all')}>View all tasks</button>}</div>}
-    <div className="workspace-list">
-      {shown.map(task => <article className="workspace-card task-item" key={task.task_id}>
-        <div className="task-item-main">
-          <div><h2>{task.flight_id ?? task.task_id}</h2><p>{task.task_id} · {task.uld_id ?? 'ULD pending'}</p></div>
-          <div className="task-movement"><strong>{task.operation === 'ARRIVAL' ? task.stand : task.collection} → {task.operation === 'ARRIVAL' ? task.collection : task.stand}</strong>
-            <small>{task.tug_id ?? 'Unassigned'}</small></div>
-          <span className="tug-status" data-state={task.status}>{taskStatusLabel(task.status)}</span>
-        </div>
-        {task.cancel_reason && <p className="task-note">{task.cancel_reason}</p>}
-        {task.status === 'QUEUED' && canDispatch && <Assignment task={task} />}
-        <div className="task-links">
-          {task.tug_id && <a href={`/tracking?task=${encodeURIComponent(task.task_id)}`}>Track task ↗</a>}
-          {todayTasks.has(task.task_id) && <a href="/alerts">Review today’s alerts ↗</a>}
-        </div>
-      </article>)}
-    </div>
+    {!shown.length && <div className="workspace-empty">{tasks.length ? 'No tasks in this view.' : 'Waiting for flight tasks.'}</div>}
+    {shown.length > 0 && <div className="workspace-list">{shown.map(taskCard)}</div>}
+    {completed.length > 0 && <details className="workspace-card completed-tasks">
+      <summary>View completed ({completed.length})</summary>
+      <div className="workspace-list">{completed.map(taskCard)}</div>
+    </details>}
   </>;
 }

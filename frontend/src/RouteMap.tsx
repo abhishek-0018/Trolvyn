@@ -173,7 +173,7 @@ function motionPoints(previous: Motion, next: Motion) {
   });
 }
 
-function TugVehicle({ id, movement }: { id: string; movement: ReturnType<typeof track> }) {
+function TugVehicle({ id, movement, taskId }: { id: string; movement: ReturnType<typeof track>; taskId?: string }) {
   const { latest, position, points, segment, state, distance, loading, unloading, carrying, cargoStyle } = movement;
   const ref = useRef<SVGGElement>(null);
   const running = useRef<Animation | null>(null);
@@ -209,16 +209,19 @@ function TugVehicle({ id, movement }: { id: string; movement: ReturnType<typeof 
       : Math.min(1400, Math.max(360, total * 3)), easing: 'ease-in-out' });
   }, [latest?.seq, segment, position.x, position.y]);
   const color = id === 'T01' ? '#184c94' : id === 'T02' ? '#177866' : '#734395';
+  const label = taskId ? `${id} · ${taskId}` : id;
+  const labelWidth = taskId ? Math.max(76, label.length * 6) : 28;
   return <g data-fleet-lane={id}><g ref={ref} className="map-tug" data-tug={id} data-heading={position.heading}
+    data-task={taskId} data-label-width={labelWidth}
     data-distance={distance} data-phase={loading ? 'loading' : unloading ? 'unloading' : carrying ? 'carrying' : 'travel'}
-    style={{ transform: `translate(${position.x}px, ${position.y}px)` }} aria-label={`Tug ${id}`}>
+    style={{ transform: `translate(${position.x}px, ${position.y}px)` }} aria-label={`Tug ${label}`}>
     <g transform={`rotate(${position.heading})`}>
       <rect x="-13" y="-10" width="26" height="20" rx="5" fill={color} stroke="white" strokeWidth="1.5"/>
       <path d="M4-5h4l3 5-3 5H4Z" fill="#e5f4ff"/>
       <path d="M-9-11h5m-5 22h5M5-11h5m-5 22h5" stroke="#9fb9cc" strokeWidth="2"/>
     </g>
-    <rect x="-14" y="14" width="28" height="13" rx="4" fill={color} />
-    <text className="tug-map-id" y="23" textAnchor="middle">{id}</text>
+    <rect x={-labelWidth / 2} y="14" width={labelWidth} height="15" rx="4" fill={color} />
+    <text className="tug-map-id" y="24.5" textAnchor="middle">{label}</text>
     {(loading || unloading || carrying) && <g key={loading || unloading ? latest?.seq : 'carrying'}
       className={loading ? 'uld-loading' : unloading ? 'uld-unloading' : undefined} style={cargoStyle}><Container/></g>}
     {state === 'CHARGING' && <circle className="charging-ring" r="20" />}
@@ -229,16 +232,21 @@ function useSeparateTugs(mapRef: React.RefObject<SVGSVGElement | null>) {
   useEffect(() => {
     let frame: number;
     function layout() {
-      const placed: {x: number; y: number}[] = [];
+      const placed: {x: number; y: number; width: number}[] = [];
       mapRef.current?.querySelectorAll<SVGGElement>('[data-fleet-lane]').forEach(lane => {
         const marker = lane.firstElementChild as SVGGElement;
         const position = new DOMMatrixReadOnly(getComputedStyle(marker).transform);
+        const width = Number(marker.dataset.labelWidth);
         const angle = (Number(marker.dataset.heading) + 90) * Math.PI / 180;
         const offset = [0, 34, -34, 68, -68, 102, -102].map(distance => ({
           x: Math.cos(angle) * distance, y: Math.sin(angle) * distance,
-        })).find(point => placed.every(other => Math.hypot(position.e + point.x - other.x, position.f + point.y - other.y) >= 34))!;
+        })).find(point => placed.every(other => {
+          const dx = Math.abs(position.e + point.x - other.x);
+          const dy = Math.abs(position.f + point.y - other.y);
+          return Math.hypot(dx, dy) >= 34 && (dy >= 16 || dx >= (width + other.width) / 2 + 3);
+        })) ?? { x: 0, y: 0 };
         lane.setAttribute('transform', `translate(${offset.x} ${offset.y})`);
-        placed.push({x: position.e + offset.x, y: position.f + offset.y});
+        placed.push({x: position.e + offset.x, y: position.f + offset.y, width});
       });
       frame = requestAnimationFrame(layout);
     }
@@ -263,7 +271,11 @@ export function RouteMap({ route, rows, task, tasks = [], selectedTaskId, outOfO
   const vehicles = tugIds.map((id, i) => {
     const samples = rows.filter(({ row }) => row.tug_id === id);
     const assignment = tasks.find(item => item.task_id === samples[0]?.row.task_id);
-    return { id, movement: track(route, samples, assignment ?? (id === unit ? task : undefined),
+    const motionState = String(samples[0]?.row.state ?? '');
+    const taskId = assignment?.tug_id === id && !['DONE', 'FAULT', 'RETURNING', 'CANCELED'].includes(assignment.status)
+      && ['TO_PICKUP', 'SCANNING', 'TO_STAND', 'TO_BHS', 'BLOCKED', 'UNLOADING'].includes(motionState)
+      ? assignment.task_id : undefined;
+    return { id, taskId, movement: track(route, samples, assignment ?? (id === unit ? task : undefined),
       { ...home, x: home.x + (i - 1) * 36 }) };
   });
   const blocked = state === 'BLOCKED';
@@ -280,7 +292,7 @@ export function RouteMap({ route, rows, task, tasks = [], selectedTaskId, outOfO
         {selectedTaskId ? `Selected task · ${selectedTaskId}` : 'Following live tug'}
       </span>
     </header>
-    <svg ref={mapRef} viewBox="0 0 690 410" className="airside-map" role="img"
+    <svg ref={mapRef} viewBox="0 0 690 410" className="airside-map" data-selected={Boolean(selectedTaskId)} role="img"
       aria-label={`Tug routes between the parking area, baggage handling and stands A1, A2 and A3${destination
         ? focus.arrival ? `. Pickup at ${destination}, destination baggage handling` : `. Destination ${destination}` : ''}`}>
       <defs>
@@ -292,7 +304,7 @@ export function RouteMap({ route, rows, task, tasks = [], selectedTaskId, outOfO
       <rect width="690" height="410" fill="url(#apron-grid)"/>
       <rect className="apron-boundary" x="9" y="9" width="672" height="392" rx="13"/>
       {route && <>
-        {['A1','A2','A3'].map(id => {
+        {['A1','A2','A3'].sort((a, b) => Number(a === destination) - Number(b === destination)).map(id => {
           const layout = routeLayout(route, id, focus.pickup);
           const line = layout.outbound.map(layout.project).map(point => `${point.x},${point.y}`).join(' ');
           return <g key={id}><polyline className="apron-lane" points={line} />
@@ -301,7 +313,8 @@ export function RouteMap({ route, rows, task, tasks = [], selectedTaskId, outOfO
         })}
         <polyline className="alternate-route" points={`${home.x},${home.y} ${home.x},${charger.y} ${charger.x},${charger.y}`} />
       </>}
-      <rect className="apron-zone" x="72" y="36" width="62" height="122" rx="9"/>
+      <rect className="apron-zone baggage-zone" data-destination={Boolean(destination && focus.arrival)}
+        x="72" y="36" width="62" height="122" rx="9"/>
       {rackSlots.map(y => <g key={y}><rect className="apron-rack" x="83" y={y - 13} width="40" height="25" rx="4"/>
         {!(!focus.arrival && focus.scan?.uld_match === true && y === focus.rackSlot) && <Container x={103} y={y}/>}</g>)}
       <text x="72" y="24" className="map-label">Baggage handling</text>
@@ -315,8 +328,8 @@ export function RouteMap({ route, rows, task, tasks = [], selectedTaskId, outOfO
       <rect className="charger-pad" x="230" y="332" width="70" height="48" rx="9" />
       <text x="24" y="362" className="map-label">Charging station</text>
 
-      {vehicles.filter(({id}) => !outOfOperation?.has(id) && (!selectedTaskId || id === unit)).map(({id,movement}) =>
-        <TugVehicle key={id} id={id} movement={movement}/>)}
+      {vehicles.filter(({id}) => !outOfOperation?.has(id) && (!selectedTaskId || id === unit)).map(({id,movement,taskId}) =>
+        <TugVehicle key={id} id={id} movement={movement} taskId={taskId}/>)}
       {vehicles.filter(({id,movement}) => movement.delivered && (!selectedTaskId || id === unit)).map(({id,movement}) =>
         <Container key={id} x={movement.drop.x} y={movement.drop.y}/>)}
       {blocked && <g transform={`translate(${obstacle.x} ${obstacle.y})`} aria-label="Obstacle">

@@ -211,10 +211,12 @@ Resources:
     Properties:
       UserPoolId: !Ref DashboardUsers
       GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_PASSWORD_AUTH, ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
       AllowedOAuthFlowsUserPoolClient: true
       AllowedOAuthFlows: [code]
       AllowedOAuthScopes: [openid, email]
       CallbackURLs: [!Sub 'https://${Dashboard.DomainName}/auth/callback']
+      LogoutURLs: [!Sub 'https://${Dashboard.DomainName}/signin']
       SupportedIdentityProviders: [COGNITO]
       PreventUserExistenceErrors: ENABLED
 
@@ -224,7 +226,7 @@ Resources:
       Name: !Sub '/trolvyn/${AWS::StackName}/dashboard-auth'
       Type: String
       Value: !Sub |
-        {"site":"https://${Dashboard.DomainName}","issuer":"https://${DashboardLogin}.auth.${AWS::Region}.amazoncognito.com","client_id":"${DashboardClient}","token_issuer":"https://cognito-idp.${AWS::Region}.${AWS::URLSuffix}/${DashboardUsers}","admin_group":"trolvyn-admin"}
+        {"site":"https://${Dashboard.DomainName}","issuer":"https://${DashboardLogin}.auth.${AWS::Region}.amazoncognito.com","client_id":"${DashboardClient}","token_issuer":"https://cognito-idp.${AWS::Region}.${AWS::URLSuffix}/${DashboardUsers}","admin_group":"trolvyn-admin","user_pool_id":"${DashboardUsers}"}
 
   AppSecurity:
     Type: AWS::EC2::SecurityGroup
@@ -252,7 +254,7 @@ Resources:
         ViewerCertificate: { CloudFrontDefaultCertificate: true }
         Origins:
           - Id: trolvyn-ec2
-            DomainName: !GetAtt AppAlertIdentityInstance.PublicDnsName
+            DomainName: !GetAtt AppFaultDeliveryInstance.PublicDnsName
             CustomOriginConfig: { HTTPPort: 8080, OriginProtocolPolicy: http-only }
             OriginCustomHeaders:
               - HeaderName: X-Trolvyn-Origin
@@ -299,6 +301,10 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/trolvyn/${AWS::StackName}/dashboard-auth'
               - { Effect: Allow, Action: 'secretsmanager:GetSecretValue', Resource: !Ref OriginSecret }
               - Effect: Allow
+                Action: [cognito-idp:ListUsers, cognito-idp:ListUsersInGroup, cognito-idp:AdminGetUser,
+                         cognito-idp:AdminListGroupsForUser, cognito-idp:AdminCreateUser, cognito-idp:AdminDisableUser]
+                Resource: !GetAtt DashboardUsers.Arn
+              - Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:PutItem]
                 Resource: [!GetAtt Flights.Arn, !GetAtt Tasks.Arn, !GetAtt Trace.Arn, !GetAtt Alerts.Arn]
               - { Effect: Allow, Action: 'dynamodb:Scan', Resource: !GetAtt Flights.Arn }
@@ -325,7 +331,7 @@ Resources:
   AppProfile:
     Type: AWS::IAM::InstanceProfile
     Properties: { Roles: [!Ref AppRole] }
-  AppAlertIdentityInstance:
+  AppFaultDeliveryInstance:
     Type: AWS::EC2::Instance
     CreationPolicy:
       ResourceSignal: { Count: 1, Timeout: PT20M }
@@ -348,7 +354,7 @@ Resources:
           #!/bin/bash
           set -euo pipefail
           dnf install -y aws-cfn-bootstrap
-          trap '/opt/aws/bin/cfn-signal -e $? --stack "${AWS::StackName}" --resource AppAlertIdentityInstance --region "${AWS::Region}"' EXIT
+          trap '/opt/aws/bin/cfn-signal -e $? --stack "${AWS::StackName}" --resource AppFaultDeliveryInstance --region "${AWS::Region}"' EXIT
           export AWS_DEFAULT_REGION='${AWS::Region}'
           install -d /opt/trolvyn
           aws s3 cp 's3://${ArtifactBucket}/${ReleaseKey}' /opt/trolvyn/release.tar.gz
@@ -370,6 +376,8 @@ Resources:
           TROLVYN_LOG_GROUP=${AppLogs}
           TROLVYN_ORIGIN_SECRET_ARN=${OriginSecret}
           TROLVYN_AUTH_PARAMETER=/trolvyn/${AWS::StackName}/dashboard-auth
+          TROLVYN_USER_POOL_ID=${DashboardUsers}
+          TROLVYN_ADMIN_GROUP=trolvyn-admin
           SETTINGS
           chmod 0600 /etc/trolvyn/settings
           bash /opt/trolvyn/infra/bootstrap.sh
@@ -394,5 +402,5 @@ Outputs:
   IotEndpoint: { Value: !Ref IotEndpoint }
   IotDataTopic: { Value: trolvyn/T01/data }
   UserPoolId: { Value: !Ref DashboardUsers }
-  InstanceId: { Value: !Ref AppAlertIdentityInstance }
+  InstanceId: { Value: !Ref AppFaultDeliveryInstance }
   AdminUrl: { Value: !Sub 'https://${Dashboard.DomainName}/admin' }

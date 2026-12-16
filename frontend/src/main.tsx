@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { RouteMap } from './RouteMap';
 import { AdminDispatch } from './AdminDispatch';
+import { SignIn } from './AccountAccess';
+import { BrandLogo } from './BrandLogo';
 import { TaskAnalysis, taskStatusLabel } from './TaskAnalysis';
 import { AlertsPage, TasksOverview } from './Operations';
 import { readAlertHistory, readRows, readTasks, tugIds, useTraces, type Task, type Telemetry } from './replay';
@@ -130,7 +132,7 @@ function Dashboard() {
   return <div className="app-shell operations-shell ground-workspace">
     <aside className="app-sidebar">
       <a className="identity" href="/" aria-label="TROLVYN home">
-        <span className="brand-mark" aria-hidden="true">T</span><strong>TROLVYN</strong>
+        <BrandLogo />
       </a>
       <nav className="page-nav" aria-label="Pages">
         {pages.map(([url, label, icon]) => <a key={url} href={url} aria-current={page[0] === url ? 'page' : undefined}>
@@ -142,6 +144,7 @@ function Dashboard() {
       <span className="page-location">{page[1]}</span>
       <span className="mode">SIMULATED</span>
       <span className="connection" data-status={link} role="status">Connection · <span>{link}</span></span>
+      <form method="post" action="/auth/logout"><button className="secondary-action">Sign out</button></form>
     </header>
     <main>
       {page[0] === '/' && <>
@@ -184,6 +187,7 @@ function Dashboard() {
   </div>;
 }
 
+const entry = window.location.pathname.replace(/\/$/, '');
 createRoot(document.getElementById('root')!).render(
-  window.location.pathname.replace(/\/$/, '') === '/admin' ? <AdminDispatch /> : <Dashboard />
+  entry === '/signin' ? <SignIn /> : entry === '/admin' ? <AdminDispatch /> : <Dashboard />
 );

@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Members } from './AccountAccess';
+import { BrandLogo } from './BrandLogo';
 
 type AuditRecord = {
   trace_id: string; task_id: string; flight_id?: string; recorded_at: string;
   rotation_tug?: string; recommended_tug: string | null; model_version: string;
   assigned_tug?: string | null; assignment_source?: 'model' | 'round_robin' | 'queued' | 'operator';
+  assigned_by?: string;
+  reason?: string;
   acknowledgments?: { code: string; at: string; operator: string | null }[];
   workload_balance?: {
     reason: 'recent_workload' | 'projected_battery' | null;
@@ -18,12 +22,13 @@ const time = new Intl.DateTimeFormat('en-IN', {
 
 const comparison = (row: AuditRecord) => {
   if (row.assignment_source === 'operator') return 'Operator selected';
-  if (row.workload_balance?.reason === 'recent_workload') return 'Workload tipped the decision';
-  if (row.workload_balance?.reason === 'projected_battery') return 'Battery tipped the decision';
-  if (row.assignment_source === 'model' && !row.rotation_tug) return 'Assigned';
-  if (row.recommended_tug) return row.recommended_tug === row.rotation_tug ? 'Matched' : 'Different';
+  if (row.workload_balance?.reason === 'recent_workload') return 'Tug had less recent work';
+  if (row.workload_balance?.reason === 'projected_battery') return 'Tug had more battery remaining';
+  if (row.assignment_source === 'model' && !row.rotation_tug) return 'Top model recommendation';
+  if (row.recommended_tug) return row.recommended_tug === row.rotation_tug ? 'Matched recommendation' : 'Different from recommendation';
   if (row.status === 'no_eligible_tug') return 'No eligible tug';
   if (row.status === 'error') return 'Scoring error';
+  if (row.reason === 'model_unavailable') return 'Dispatch model unavailable';
   return 'Skipped';
 };
 
@@ -83,6 +88,7 @@ function ResetReplay({ onReset }: { onReset: () => void }) {
 }
 
 export function AdminDispatch() {
+  const showMembers = new URLSearchParams(window.location.search).get('view') === 'members';
   const [rows, setRows] = useState<AuditRecord[]>([]);
   const [next, setNext] = useState<string | undefined>();
   const [before, setBefore] = useState('');
@@ -92,6 +98,7 @@ export function AdminDispatch() {
   const lastReset = useRef<string | undefined>(undefined);
 
   useEffect(() => {
+    if (showMembers) return;
     const abort = new AbortController();
     const url = '/api/admin/dispatch-audit' + (before ? '?' + new URLSearchParams({ before }) : '');
     async function load() {
@@ -116,9 +123,10 @@ export function AdminDispatch() {
     }
     void load();
     return () => abort.abort();
-  }, [before, refresh]);
+  }, [before, refresh, showMembers]);
 
   useEffect(() => {
+    if (showMembers) return;
     const abort = new AbortController();
     async function checkReset() {
       try {
@@ -138,41 +146,46 @@ export function AdminDispatch() {
     }
     const timer = window.setInterval(() => { void checkReset(); }, 5000);
     return () => { window.clearInterval(timer); abort.abort(); };
-  }, []);
+  }, [showMembers]);
 
   return <div className="admin-dispatch">
     <header className="admin-toolbar">
-      <a className="admin-home" href="/"><span className="brand-mark" aria-hidden="true">T</span>TROLVYN</a>
+      <a className="admin-home" href="/"><BrandLogo /></a>
       <a className="admin-back" href="/">← Fleet dashboard</a>
       <span className="mode">SIMULATED</span>
+      <form method="post" action="/auth/logout"><button className="secondary-action">Sign out</button></form>
     </header>
     <main>
-      <header className="overview admin-overview"><div><h1>Dispatch audit</h1>
-        <p>Compare the model’s recommendation with the actual assignment.</p></div>
+      <nav className="admin-nav" aria-label="Admin views">
+        <a href="/admin" aria-current={!showMembers ? 'page' : undefined}>Dispatch Audit</a>
+        <a href="/admin?view=members" aria-current={showMembers ? 'page' : undefined}>Members</a>
+      </nav>
+      <header className="overview admin-overview"><div><h1>{showMembers ? 'Members' : 'Dispatch audit'}</h1>
+        <p>{showMembers ? 'Manage operator access to TROLVYN.' : 'Compare the model’s recommendation with the actual assignment.'}</p></div>
         <span className="admin-access">Admin access</span>
       </header>
+      {showMembers ? <Members /> : <>
       {error && <p className="admin-notice" role="alert">{error}</p>}
       {loading && <p className="admin-notice" role="status">Loading recommendations…</p>}
       {!error && <section className="data-section" aria-label="Dispatch recommendations">
-        <header className="audit-section-header"><h2>Assignment history</h2>
-          <span>{rows.length} loaded</span></header>
+        <header className="audit-section-header"><h2>Assignment history</h2></header>
         <div className="table-scroll" tabIndex={0}>
           <table aria-label="Dispatch recommendations">
             <thead><tr>
-              <th scope="col">Recorded (IST)</th><th scope="col">Task</th><th scope="col">Assigned tug</th>
-              <th scope="col">Recommended tug</th><th scope="col">Assignment source</th>
-              <th scope="col">Result</th><th scope="col">Task alert acknowledgments</th>
+              <th scope="col">Task</th><th scope="col">Assigned tug</th>
+              <th scope="col">Assigned by</th><th scope="col">Decision</th>
+              <th scope="col">Recorded (IST)</th><th scope="col">Alert acknowledgments</th>
             </tr></thead>
             <tbody>
               {rows.map(row => <tr key={row.trace_id}>
-                <td><time dateTime={row.recorded_at}>{time.format(new Date(row.recorded_at))}</time></td>
                 <th scope="row">{row.task_id}{row.flight_id && <small>{row.flight_id}</small>}</th>
-                <td className="audit-assigned">{row.assignment_source === 'queued' ? '—' : row.assigned_tug ?? row.rotation_tug}</td>
-                <td className="audit-recommended">{row.recommended_tug ?? '—'}</td>
-                <td>{assignmentSource(row)}</td>
+                <td className="audit-assigned">{row.assignment_source === 'queued' ? 'Waiting' : row.assigned_tug ?? row.rotation_tug ?? '—'}</td>
+                <td>{assignmentSource(row)}{row.assignment_source === 'operator' && <small>{row.assigned_by ?? 'Name not recorded'}</small>}</td>
                 <td><span className="audit-comparison"
                   data-result={row.workload_balance?.reason ?? row.assignment_source}
-                  data-difference={comparison(row) === 'Different'}>{comparison(row)}</span></td>
+                  data-difference={comparison(row) === 'Different from recommendation'}>{comparison(row)}</span>
+                  {row.recommended_tug && <small>Model recommendation · {row.recommended_tug}</small>}</td>
+                <td><time dateTime={row.recorded_at}>{time.format(new Date(row.recorded_at))}</time></td>
                 <td>{row.acknowledgments?.length ? <ul className="audit-acknowledgments">
                   {row.acknowledgments.map(item => <li key={`${item.code}:${item.at}`}>
                     <strong>{item.operator ?? 'Operator not recorded'}</strong>
@@ -180,7 +193,7 @@ export function AdminDispatch() {
                   </li>)}
                 </ul> : <span className="audit-no-ack">—</span>}</td>
               </tr>)}
-              {!loading && rows.length === 0 && <tr><td colSpan={7} className="empty">No recommendations have been recorded.</td></tr>}
+              {!loading && rows.length === 0 && <tr><td colSpan={6} className="empty">No recommendations have been recorded.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -193,6 +206,7 @@ export function AdminDispatch() {
           <p>Clear the current replay and its Dispatch Audit history.</p></div>
         <ResetReplay onReset={() => { setRows([]); setNext(undefined); setBefore(''); setRefresh(value => value + 1); }}/>
       </section>
+      </>}
     </main>
   </div>;
 }

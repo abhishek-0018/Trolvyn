@@ -11,6 +11,39 @@ DATA = Path(__file__).resolve().parents[1] / "data"
 
 
 class RemoteSenderTests(unittest.TestCase):
+    def test_queued_encoder_case_replays_delivery_with_replacement_before_next_task(self):
+        flights = read_rows(DATA / "flights.csv", FLIGHT_FIELDS)
+        samples = read_rows(DATA / "tug.csv", TUG_FIELDS)
+        sent = []
+        fault_requests = 0
+
+        def flight(row):
+            nonlocal fault_requests
+            recovered = any(r["task_id"] == "TASK004" and r["state"] == "DONE" for r in sent)
+            if row["case_id"] == "ENCODER_FAULT":
+                fault_requests += 1
+                if any(r["task_id"] == "TASK004" and r["state"] == "FAULT" for r in sent):
+                    return {"assigned_tug": "T02", "failed_tugs": ["T01"],
+                            "status": "DONE" if recovered else "PLANNED", "fault_retry_enabled": True}
+                return {"assigned_tug": "T01" if fault_requests > 5 else None, "fault_retry_enabled": True}
+            if row["case_id"] == "OBSTACLE":
+                return {"assigned_tug": "T02" if recovered else None}
+            return {"assigned_tug": "T03"}
+
+        with patch("scripts.remote_sender.log") as log:
+            pending = send_rows(flights, samples, 3, flight, lambda row: sent.append(row) or {},
+                                wait=Mock(), follow_assignment=True)
+        self.assertEqual(pending, 0)
+        recovery = [r for r in sent if r["task_id"] == "TASK004" and r["tug_id"] == "T02"]
+        self.assertEqual([r["state"] for r in recovery], ["TO_PICKUP", "SCANNING", "TO_STAND", "UNLOADING", "DONE"])
+        assigned_uld = next(r["uld_uid"] for r in flights if r["case_id"] == "ENCODER_FAULT")
+        self.assertEqual(recovery[1]["rfid_uid"], assigned_uld)
+        self.assertEqual(recovery[3]["rfid_uid"], assigned_uld)
+        next_job = next(r for r in sent if r["task_id"] == "TASK005")
+        self.assertEqual(next_job["tug_id"], "T02")
+        self.assertLess(sent.index(recovery[-1]), sent.index(next_job))
+        log.assert_any_call("fault_retry_delivered", task_id="TASK004", assigned_tug="T02")
+
     def test_cli_defaults_to_two_https_endpoints_without_mqtt(self):
         origin = "https://example.invalid"
         argv = ["remote_sender.py", "--flight-url", origin + "/api/flights",

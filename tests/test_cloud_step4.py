@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 
 from backend.dynamo import TABLES, DynamoStore, Transaction, WriteConflict
 from backend.dispatch_audit import DynamoDispatchAudit
-from backend.dispatch_shadow import DispatchShadow
+from backend.dispatch_shadow import DispatchShadow, candidate_inputs
 from backend.dashboard_auth import DashboardAuth, SESSION
 from backend.http_server import create_server
 from backend.iot_handler import handler, ingest_iot
@@ -321,6 +321,19 @@ class CloudStep4Tests(unittest.TestCase):
         self.store.apply(lambda tx: ingest_iot(envelope(repeated), tx))
         replacement = Transaction(self.store, self.store.head()).get("Tasks", ("TASK001",))
         self.assertEqual((replacement["status"], replacement["tug_id"]), ("PLANNED", "T02"))
+        other_task = {**replacement, "task_id": "TASK002"}
+        self.assertFalse(next(row["available"] for row in candidate_inputs(
+            other_task, Transaction(self.store, self.store.head())) if row["tug_id"] == "T02"))
+        samples = read_rows(ROOT / "data" / "tug.csv", TUG_FIELDS)
+        for row in (row for row in samples if row["task_id"] == "TASK001"):
+            retry = {**row, "tug_id": "T02",
+                     "ts": (datetime.fromisoformat(row["ts"]) + timedelta(seconds=30)).isoformat()}
+            payload = csv_packet(list(retry), retry).decode()
+            self.store.apply(lambda tx: ingest_iot(envelope(payload, tug_id="T02"), tx))
+        receipt = replay.receive("flight", self.events[0][3])
+        self.assertEqual((receipt["status"], receipt["assigned_tug"]), ("DONE", "T02"))
+        next_task = replay.receive("flight", self.events[10][3])
+        self.assertEqual((next_task["status"], next_task["assigned_tug"]), ("PLANNED", "T02"))
 
     def test_operator_assignment_and_automatic_expiry_are_atomic(self):
         audit = Mock()
@@ -331,8 +344,10 @@ class CloudStep4Tests(unittest.TestCase):
         replay.retry_faulted_tasks()
         self.assertIsNone(replay.receive("flight", first)["assigned_tug"])
         self.assertEqual(len(replay.operator_dispatch("TASK001")["eligible"]), 3)
-        self.assertEqual(replay.operator_dispatch("TASK001", "assign", "T02")["assigned_tug"], "T02")
+        actor = {"name": "operator@trolvyn.test", "sub": "operator-id"}
+        self.assertEqual(replay.operator_dispatch("TASK001", "assign", "T02", actor=actor)["assigned_tug"], "T02")
         self.assertEqual(audit.put.call_args.args[0]["assignment_source"], "operator")
+        self.assertEqual(audit.put.call_args.args[0]["assigned_by"], actor["name"])
         second = self.events[10][3]
         self.assertIsNone(replay.receive("flight", second)["assigned_tug"])
         self.assertNotIn("T02", [row["tug_id"] for row in replay.operator_dispatch("TASK002")["eligible"]])

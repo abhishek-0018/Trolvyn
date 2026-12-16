@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 from functools import cached_property
@@ -16,11 +17,71 @@ from urllib.request import Request, urlopen
 STATE = "__Host-trolvyn-oauth"
 SESSION = "__Host-trolvyn-session"
 
+class CognitoMembers:
+    def __init__(self, client, pool, admin_group):
+        self.client = client
+        self.pool = pool
+        self.admin_group = admin_group
+        self.active = {}
+
+    def enabled(self, username):
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        current = time.monotonic()
+        cached = self.active.get(username)
+        if cached and cached[0] > current:
+            return cached[1]
+        try:
+            enabled = self.client.admin_get_user(UserPoolId=self.pool, Username=username)["Enabled"]
+        except (BotoCoreError, ClientError):
+            return False
+        if len(self.active) >= 256:
+            self.active.clear()
+        self.active[username] = (current + 15, enabled)
+        return enabled
+
+    def list(self):
+        admins = {
+            user["Username"] for page in self.client.get_paginator("list_users_in_group").paginate(
+                UserPoolId=self.pool, GroupName=self.admin_group)
+            for user in page["Users"]
+        }
+        return [
+            {"username": user["Username"], "enabled": user["Enabled"],
+             "email": next((item["Value"] for item in user.get("Attributes", []) if item["Name"] == "email"), user["Username"]),
+             "role": "Admin" if user["Username"] in admins else "Operator"}
+            for page in self.client.get_paginator("list_users").paginate(UserPoolId=self.pool)
+            for user in page["Users"]
+        ]
+
+    def add(self, email):
+        if not isinstance(email, str) or len(email.strip()) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email.strip()):
+            raise ValueError("Enter a valid email address")
+        email = email.strip()
+        password = "T9!" + secrets.token_urlsafe(20)
+        self.client.admin_create_user(UserPoolId=self.pool, Username=email, MessageAction="SUPPRESS",
+                                      TemporaryPassword=password, UserAttributes=[{"Name": "email", "Value": email}])
+        return {"email": email, "temporary_password": password}
+
+    def remove(self, username):
+        if not isinstance(username, str) or not 1 <= len(username) <= 128:
+            raise ValueError("Invalid member")
+        for page in self.client.get_paginator("admin_list_groups_for_user").paginate(
+                UserPoolId=self.pool, Username=username):
+            if any(group["GroupName"] == self.admin_group for group in page["Groups"]):
+                raise ValueError("Admin accounts are protected")
+        member = self.client.admin_get_user(UserPoolId=self.pool, Username=username)
+        self.client.admin_disable_user(UserPoolId=self.pool, Username=member["Username"])
+        for item in member.get("UserAttributes", []):
+            if item["Name"] == "sub":
+                self.active[item["Value"]] = (time.monotonic() + 15, False)
+
 
 class DashboardAuth:
-    def __init__(self, load_config, origin_secret):
+    def __init__(self, load_config, origin_secret, active_user=None):
         self.load_config = load_config
         self.key = hmac.digest(origin_secret.encode(), b"trolvyn-dashboard-session", "sha256")
+        self.active_user = active_user
 
     @cached_property
     def config(self):
@@ -50,6 +111,10 @@ class DashboardAuth:
 
     def session_expiry(self, header):
         session = self.read(header, SESSION)
+        if session and self.active_user:
+            actor = self.session_actor(header)
+            if not actor or not self.active_user(actor["sub"]):
+                return None
         return session[0] if session else None
 
     def is_admin(self, header):
@@ -101,6 +166,9 @@ class DashboardAuth:
     def admin_duration(self, token):
         return self._admin_duration(self.verified_identity(token))
 
+    def identity_duration(self, claims):
+        return max(0, min(3600, int(claims["exp"] - time.time())))
+
     def login(self):
         config = self.config
         state = secrets.token_urlsafe(24)
@@ -138,7 +206,9 @@ class DashboardAuth:
                 return None
         except (URLError, TimeoutError, KeyError, TypeError, ValueError):
             return None
-        identity = self.verified_identity(result.get("id_token"))
+        return self.issue_session(self.verified_identity(result.get("id_token")), duration)
+
+    def issue_session(self, identity, duration):
         admin_duration = self._admin_duration(identity)
         value = secrets.token_urlsafe(24)
         if identity:

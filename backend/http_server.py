@@ -11,7 +11,7 @@ from threading import Event, Thread
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from backend.dashboard_auth import DashboardAuth, STATE
+from backend.dashboard_auth import CognitoMembers, DashboardAuth, SESSION, STATE
 from backend.dynamo import DynamoStore, Transaction, WriteConflict
 from backend.live import CloudReplay, LiveReplay
 from backend.replay import MemoryStore, now, parse_tug_row
@@ -25,7 +25,7 @@ MAX_ROW_BYTES = 8192
 
 
 def create_server(address, store, routes_csv, token=None, replay=None, *, cloud=False, dashboard_auth=None,
-                  iot_client=None, dispatch_audit=None):
+                  iot_client=None, dispatch_audit=None, members=None):
     replay = replay or LiveReplay(store, routes_csv)
     if cloud and not token:
         raise ValueError("Cloud ingestion requires a bearer token")
@@ -35,12 +35,14 @@ def create_server(address, store, routes_csv, token=None, replay=None, *, cloud=
             self.log_message('"%s %s %s" %s %s', self.command, urlsplit(self.path).path,
                              self.request_version, str(code), str(size))
 
-        def reply(self, status_code, **result):
+        def reply(self, status_code, *, cookies=(), **result):
             body = json.dumps({"mode": "SIMULATED", **result}).encode("utf-8")
             self.send_response(status_code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
+            for cookie in cookies:
+                self.send_header("Set-Cookie", cookie)
             self.end_headers()
             self.wfile.write(body)
 
@@ -58,6 +60,10 @@ def create_server(address, store, routes_csv, token=None, replay=None, *, cloud=
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
+            elif dashboard_auth and path == "/auth/config":
+                config = dashboard_auth.config
+                self.reply(200, client_id=config["client_id"],
+                           endpoint=config["token_issuer"].rsplit("/", 1)[0])
             elif dashboard_auth and path == "/auth/login":
                 location, state_cookie = dashboard_auth.login()
                 self.redirect(location, state_cookie)
@@ -68,6 +74,8 @@ def create_server(address, store, routes_csv, token=None, replay=None, *, cloud=
                 else:
                     destination = "/admin" if dashboard_auth.is_admin(session.split(";", 1)[0]) else "/"
                     self.redirect(destination, session, dashboard_auth.cookie(STATE, "", 0))
+            elif path == "/api/admin/members":
+                self.manage_members()
             elif path == "/api/admin/dispatch-audit":
                 self.read_dispatch_audit(cookie, target.query)
             elif path == "/api/dispatch":
@@ -135,6 +143,46 @@ def create_server(address, store, routes_csv, token=None, replay=None, *, cloud=
 
         def do_POST(self):
             target = urlsplit(self.path)
+            if dashboard_auth and target.path == "/auth/signin":
+                if self.headers.get("Origin") != dashboard_auth.config["site"]:
+                    self.reply(403, error="Sign in from the TROLVYN application.")
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 16384 or self.headers.get_content_type() != "application/json":
+                        raise ValueError
+                    self.connection.settimeout(5)
+                    id_token = json.loads(self.rfile.read(length))["id_token"]
+                    if not isinstance(id_token, str) or not id_token:
+                        raise ValueError
+                except (ValueError, KeyError, TypeError, TimeoutError):
+                    self.reply(400, error="Sign-in could not be completed. Try again.")
+                    return
+                identity = dashboard_auth.verified_identity(id_token)
+                if not identity:
+                    self.reply(401, error="Sign-in could not be completed. Try again.")
+                    return
+                duration = dashboard_auth.identity_duration(identity)
+                if not duration or (dashboard_auth.active_user and not dashboard_auth.active_user(identity["sub"])):
+                    self.reply(401, error="Sign-in could not be completed. Try again.")
+                    return
+                session = dashboard_auth.issue_session(identity, duration)
+                destination = "/admin" if dashboard_auth.is_admin(session.split(";", 1)[0]) else "/"
+                self.reply(200, cookies=(session,), destination=destination)
+                return
+            if dashboard_auth and target.path == "/auth/logout":
+                from urllib.parse import urlencode
+
+                config = dashboard_auth.config
+                if self.headers.get("Origin") != config["site"]:
+                    self.reply(403, error="Sign out from the dashboard")
+                    return
+                query = urlencode({"client_id": config["client_id"], "logout_uri": config["site"] + "/signin"})
+                self.redirect(config["issuer"] + "/logout?" + query, dashboard_auth.cookie(SESSION, "", 0))
+                return
+            if target.path == "/api/admin/members":
+                self.manage_members(write=True)
+                return
             if target.path == "/api/dispatch":
                 self.manage_dispatch(target.query, write=True)
                 return
@@ -196,7 +244,8 @@ def create_server(address, store, routes_csv, token=None, replay=None, *, cloud=
             if not cloud or not dashboard_auth or not replay.operator_window:
                 self.reply(404, error="Operator dispatch is unavailable")
                 return
-            if not dashboard_auth.session_expiry(self.headers.get("Cookie")):
+            cookie = self.headers.get("Cookie")
+            if not dashboard_auth.session_expiry(cookie):
                 self.reply(401, error="Dashboard sign-in required")
                 return
             if write and self.headers.get("Origin") != dashboard_auth.config["site"]:
@@ -217,13 +266,56 @@ def create_server(address, store, routes_csv, token=None, replay=None, *, cloud=
                     value = payload.get("value")
                     if action not in ("assign", "auto") or (action == "assign" and value not in ("T01", "T02", "T03")):
                         raise ValueError
-                self.reply(200, **replay.operator_dispatch(task_id, action, value if action == "assign" else None))
+                actor = dashboard_auth.session_actor(cookie) if action == "assign" else None
+                self.reply(200, **replay.operator_dispatch(task_id, action, value if action == "assign" else None,
+                                                          actor=actor))
             except ValidationError as error:
                 self.reply(409, error=str(error))
             except (ValueError, TypeError, TimeoutError):
                 self.reply(400, error="Invalid dispatch request")
             except WriteConflict:
                 self.reply(409, error="The fleet changed. Refresh the available tugs and try again.")
+
+        def manage_members(self, *, write=False):
+            from botocore.exceptions import BotoCoreError, ClientError
+
+            if not members or not dashboard_auth:
+                self.reply(404, error="Member management unavailable")
+                return
+            cookie = self.headers.get("Cookie")
+            if not dashboard_auth.session_expiry(cookie):
+                self.reply(401, error="Dashboard sign-in required")
+                return
+            if not dashboard_auth.is_admin(cookie) or (write and self.headers.get("Origin") != dashboard_auth.config["site"]):
+                self.reply(403, error="Admin access from the dashboard is required")
+                return
+            try:
+                if not write:
+                    self.reply(200, members=members.list())
+                    return
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 1 <= size <= 1024 or self.headers.get_content_type() != "application/json":
+                    raise ValueError("Invalid member request")
+                self.connection.settimeout(5)
+                body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):
+                    raise ValueError("Invalid member request")
+                if body.get("action") == "add":
+                    self.reply(201, **members.add(body.get("email")))
+                elif body.get("action") == "remove":
+                    members.remove(body.get("username"))
+                    self.reply(200, removed=True)
+                else:
+                    raise ValueError("Invalid member action")
+            except (ValueError, TimeoutError) as error:
+                self.reply(400, error=str(error))
+            except ClientError as error:
+                if error.response["Error"]["Code"] == "UsernameExistsException":
+                    self.reply(409, error="A member already uses that email.")
+                else:
+                    self.reply(503, error="Unable to update Cognito members.")
+            except BotoCoreError:
+                self.reply(503, error="Unable to reach Cognito.")
 
         def acknowledge_alert(self):
             from botocore.exceptions import BotoCoreError, ClientError
@@ -351,6 +443,7 @@ def main():
               else LiveReplay(store, routes, dispatch_shadow=shadow))
     token = os.environ.get("TROLVYN_REPLAY_TOKEN")
     dashboard_auth = None
+    members = None
     iot_client = None
     if cloud:
         import boto3
@@ -367,15 +460,24 @@ def main():
                                                 retries={"total_max_attempts": 1}))
         origin_secret = boto3.client("secretsmanager").get_secret_value(
             SecretId=os.environ["TROLVYN_ORIGIN_SECRET_ARN"])["SecretString"]
+        if pool := os.environ.get("TROLVYN_USER_POOL_ID"):
+            members = CognitoMembers(
+                boto3.client("cognito-idp", config=Config(connect_timeout=2, read_timeout=4,
+                                                          retries={"total_max_attempts": 1})),
+                pool, os.environ["TROLVYN_ADMIN_GROUP"],
+            )
         dashboard_auth = DashboardAuth(lambda: json.loads(ssm.get_parameter(
-            Name=os.environ["TROLVYN_AUTH_PARAMETER"])["Parameter"]["Value"]), origin_secret)
+            Name=os.environ["TROLVYN_AUTH_PARAMETER"])["Parameter"]["Value"]), origin_secret,
+            members.enabled if members else None)
 
     def stream(socket):
         expires = dashboard_auth.session_expiry(socket.request.headers.get("Cookie")) if dashboard_auth else None
         if dashboard_auth and not expires:
             socket.close(1008, "Dashboard sign-in required")
             return
-        replay.stream(socket, expires_at=expires)
+        replay.stream(socket, expires_at=expires, authorize=(
+            lambda: dashboard_auth.session_expiry(socket.request.headers.get("Cookie"))
+        ) if members else None)
 
     stop = Event()
 
@@ -394,7 +496,7 @@ def main():
         with create_server((args.host, args.port), store, routes,
                            token=token, replay=replay,
                            cloud=cloud, dashboard_auth=dashboard_auth, iot_client=iot_client,
-                           dispatch_audit=dispatch_audit) as server:
+                           dispatch_audit=dispatch_audit, members=members) as server:
             print(f"SIMULATED HTTP on {args.host}:{server.server_port}, WebSocket on "
                   f"{args.host}:{args.ws_port}/live", flush=True)
             if cloud and dispatch_audit:

@@ -116,6 +116,8 @@ def send_rows(flights, telemetry, interval, send_flight, send_tug, *, wait=sleep
     final_fault = {row["task_id"]: index for index, (_, row) in enumerate(pairs, start=1)
                    if row["state"] == "FAULT"}
     waiting_for_retry = {}
+    retry_enabled = set()
+    awaiting_delivery = {}
     charge_tasks = {row["task_id"] for row in telemetry if row.get("state") == "TO_CHARGE"}
     charge_start = {}
     missing_returns = {row["task_id"]: (index, row) for index, (_, row) in enumerate(pairs, start=1)
@@ -170,6 +172,11 @@ def send_rows(flights, telemetry, interval, send_flight, send_tug, *, wait=sleep
         log(event, row=index, topic=f"trolvyn/{tug['tug_id']}/data", **details,
             task_id=tug["task_id"], case_id=tug["case_id"], state=tug["state"],
             sample_timestamp=tug["ts"], alert_code=tug["alert_code"] or None)
+        if follow_assignment and assigned and tug["state"] == "FAULT":
+            task_id = tug["task_id"]
+            fault_attempts.setdefault(task_id, assigned)
+            if task_id in retry_enabled and index == final_fault[task_id]:
+                waiting_for_retry[task_id] = (first_flights[task_id], tug, assigned)
         follow_up = missing_returns.get(tug["task_id"])
         if (assigned and follow_assignment and tug["state"] == "SCANNING" and tug["alert_code"] == "ULD_MISSING"
                 and follow_up and follow_up[0] not in sent_returns):
@@ -188,6 +195,10 @@ def send_rows(flights, telemetry, interval, send_flight, send_tug, *, wait=sleep
             replacement = receipt.get("assigned_tug")
             if not replacement or replacement == failed or failed not in receipt.get("failed_tugs", []):
                 continue
+            if receipt.get("status") == "DONE":
+                log("fault_retry_delivered", task_id=task_id, assigned_tug=replacement)
+                del waiting_for_retry[task_id]
+                continue
             if not retry_route:
                 log("fault_reassigned", task_id=task_id, failed_tug=failed, assigned_tug=replacement)
                 del waiting_for_retry[task_id]
@@ -200,12 +211,22 @@ def send_rows(flights, telemetry, interval, send_flight, send_tug, *, wait=sleep
                 sample = {**fixture, "case_id": prior["case_id"], "task_id": task_id, "rfid_uid": uid,
                           "ts": (start + timedelta(seconds=offset * interval)).isoformat()}
                 publish(None, sample, replacement)
+            if "status" in receipt:
+                awaiting_delivery[task_id] = (flight, replacement)
             del waiting_for_retry[task_id]
+
+        for task_id, (flight, replacement) in list(awaiting_delivery.items()):
+            receipt = send_flight(flight)
+            if receipt.get("status") == "DONE" and receipt.get("assigned_tug") == replacement:
+                log("fault_retry_delivered", task_id=task_id, assigned_tug=replacement)
+                del awaiting_delivery[task_id]
 
     for index, (flight, tug) in enumerate(pairs, start=1):
         wait(interval)
         receipt = send_flight(flight)
         assigned = receipt.get("assigned_tug")
+        if receipt.get("fault_retry_enabled"):
+            retry_enabled.add(tug["task_id"])
         log("flight_accepted", row=index, case_id=flight["case_id"], flight_id=flight["flight_id"],
             uld_id=flight["uld_id"], task_id=tug["task_id"], etd=flight["etd"],
             request_id=receipt.get("request_id"), trace_id=receipt.get("trace_id"), duplicate=receipt.get("duplicate"))
@@ -214,11 +235,9 @@ def send_rows(flights, telemetry, interval, send_flight, send_tug, *, wait=sleep
             log("tug_row_skipped", row=index, task_id=tug["task_id"], reason="task_canceled")
             continue
         if follow_assignment and tug["state"] == "FAULT":
-            failed = fault_attempts.setdefault(tug["task_id"], assigned)
+            failed = fault_attempts.get(tug["task_id"])
             if failed:
                 publish(index, tug, failed)
-                if index == final_fault[tug["task_id"]] and receipt.get("fault_retry_enabled"):
-                    waiting_for_retry[tug["task_id"]] = (first_flights[tug["task_id"]], tug, failed)
                 replay_reassigned_tasks()
                 continue
         if "assigned_tug" in receipt and not assigned:
@@ -243,6 +262,8 @@ def send_rows(flights, telemetry, interval, send_flight, send_tug, *, wait=sleep
                 idle_checks = 0
                 break
             if assigned := receipt.get("assigned_tug"):
+                if receipt.get("fault_retry_enabled"):
+                    retry_enabled.add(task_id)
                 for index, _, tug in rows:
                     publish(index, tug, assigned)
                 del backlog[task_id]
@@ -256,12 +277,14 @@ def send_rows(flights, telemetry, interval, send_flight, send_tug, *, wait=sleep
                 log("task_waiting_for_tug", task_id=task_id, telemetry_rows=len(rows))
             break
     for _ in range(3):
-        if not waiting_for_retry:
+        if not waiting_for_retry and not awaiting_delivery:
             break
         wait(interval)
         replay_reassigned_tasks()
     for task_id, (_, _, failed) in waiting_for_retry.items():
         log("fault_retry_waiting", task_id=task_id, failed_tug=failed)
+    for task_id, (_, replacement) in awaiting_delivery.items():
+        log("fault_retry_delivery_unconfirmed", task_id=task_id, assigned_tug=replacement)
     return sum(map(len, backlog.values()))
 
 

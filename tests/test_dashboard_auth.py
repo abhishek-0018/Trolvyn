@@ -1,12 +1,18 @@
 import base64
 import hashlib
 import io
+import json
 import time
 import unittest
+from http.client import HTTPConnection
+from pathlib import Path
+from threading import Thread
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from backend.dashboard_auth import DashboardAuth, SESSION
+from backend.dashboard_auth import CognitoMembers, DashboardAuth, SESSION
+from backend.http_server import create_server
+from backend.replay import MemoryStore
 
 try:
     import jwt
@@ -55,6 +61,59 @@ class DashboardAuthTests(unittest.TestCase):
             self.assertIsNone(self.auth.session_expiry(cookie.replace("valid", "tampered")))
         with patch("backend.dashboard_auth.time.time", return_value=1061):
             self.assertIsNone(self.auth.session_expiry(cookie))
+
+    def test_inline_sign_in_issues_role_based_session_only_for_verified_members(self):
+        self.auth.config["admin_group"] = "trolvyn-admin"
+        self.auth.active_user = lambda sub: sub == "enabled"
+        server = create_server(("127.0.0.1", 0), MemoryStore(),
+                               (Path(__file__).resolve().parents[1] / "routes.csv").read_text(),
+                               dashboard_auth=self.auth)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def sign_in(origin, identity):
+            with patch.object(self.auth, "verified_identity", return_value=identity) as verify:
+                client = HTTPConnection(*server.server_address, timeout=5)
+                try:
+                    client.request("POST", "/auth/signin", json.dumps({"id_token": "test"}),
+                                   {"Origin": origin, "Content-Type": "application/json"})
+                    response = client.getresponse()
+                    body = json.loads(response.read())
+                    return response.status, body, response.getheader("Set-Cookie"), verify.call_count
+                finally:
+                    client.close()
+
+        site = self.auth.config["site"]
+        member = {"sub": "enabled", "exp": time.time() + 3600}
+        self.assertEqual(sign_in("https://other.example", member)[::3], (403, 0))
+        self.assertEqual(sign_in(site, None)[0], 401)
+        self.assertEqual(sign_in(site, {**member, "sub": "disabled"})[0], 401)
+        for groups, destination in [([], "/"), (["trolvyn-admin"], "/admin")]:
+            status, body, cookie, _ = sign_in(site, {**member, "cognito:groups": groups})
+            self.assertEqual((status, body["destination"]), (200, destination))
+            self.assertIn("Secure; HttpOnly; SameSite=Lax", cookie)
+            self.assertEqual(self.auth.is_admin(cookie.split(";", 1)[0]), bool(groups))
+
+    def test_member_removal_protects_admin_and_invalidates_cached_access(self):
+        client = MagicMock()
+        members = CognitoMembers(client, "pool", "trolvyn-admin")
+        paginator = client.get_paginator.return_value
+        paginator.paginate.return_value = [{"Groups": [{"GroupName": "trolvyn-admin"}]}]
+        with self.assertRaisesRegex(ValueError, "protected"):
+            members.remove("admin-sub")
+        client.admin_disable_user.assert_not_called()
+
+        paginator.paginate.return_value = [{"Groups": []}]
+        client.admin_get_user.return_value = {
+            "Username": "operator-sub", "Enabled": True,
+            "UserAttributes": [{"Name": "sub", "Value": "operator-sub"}],
+        }
+        self.assertTrue(members.enabled("operator-sub"))
+        members.remove("operator-sub")
+        client.admin_disable_user.assert_called_once_with(UserPoolId="pool", Username="operator-sub")
+        self.assertFalse(members.enabled("operator-sub"))
 
     @unittest.skipUnless(jwt, "Install PyJWT with cryptography for signed Cognito token tests")
     def test_admin_membership_requires_verified_id_token(self):

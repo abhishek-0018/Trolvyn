@@ -79,7 +79,7 @@ class LiveReplay:
                 self.changed.wait(timeout=4)
             return self.snapshot(cursor)
 
-    def stream(self, socket, *, expires_at=None):
+    def stream(self, socket, *, expires_at=None, authorize=None):
         from websockets.exceptions import ConnectionClosed
 
         if socket.request.path != "/live":
@@ -89,7 +89,7 @@ class LiveReplay:
         stream_id = None
         initial = True
         try:
-            while expires_at is None or time() < expires_at:
+            while (expires_at is None or time() < expires_at) and (authorize is None or authorize()):
                 snapshot = self.wait_for_snapshot(cursor, initial)
                 initial = False
                 if snapshot["stream_id"] != stream_id:
@@ -141,7 +141,7 @@ class CloudReplay(LiveReplay):
 
         return self.store.apply(save)
 
-    def operator_dispatch(self, task_id, action=None, value=None):
+    def operator_dispatch(self, task_id, action=None, value=None, *, actor=None):
         from backend.dispatch_shadow import candidate_inputs, choose_assignment
         from ml.generate_dispatch_data import exclusion_reasons
 
@@ -168,6 +168,8 @@ class CloudReplay(LiveReplay):
             require(any(item["tug_id"] == value for item in choices), "dispatch", "That tug is no longer eligible")
             report = choose_assignment(self.dispatch_shadow, tx, task, str(uuid4()), ts)
             report.update(assigned_tug=value, assignment_source="operator", status="assigned")
+            if actor:
+                report.update(assigned_by=actor["name"], assigned_by_id=actor["sub"])
             self._update_assignment(tx, task, report)
             return {"status": "PLANNED", "assigned_tug": value}, report, tx.generation
 
@@ -245,9 +247,7 @@ class CloudReplay(LiveReplay):
         entry, task, reports, generation = self.store.apply(save)
         self._write_audit(reports, generation)
         receipt = {"request_id": trace_id, "trace_id": trace_id if entry else None,
-                   "duplicate": entry is None, "assigned_tug": task["tug_id"]}
-        if task["status"] == "CANCELED":
-            receipt["status"] = "CANCELED"
+                   "duplicate": entry is None, "assigned_tug": task["tug_id"], "status": task["status"]}
         if task.get("fault_retry"):
             receipt["fault_retry_enabled"] = True
         if task.get("failed_tugs"):

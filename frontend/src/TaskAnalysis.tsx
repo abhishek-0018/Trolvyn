@@ -19,6 +19,13 @@ const labels: Record<string, string> = {
 
 export const taskStatusLabel = (status: string) => labels[status] ?? status.replaceAll('_', ' ');
 
+export function faultReassignment(task: Task) {
+  if (!task.failed_tugs?.length) return undefined;
+  const previous = task.failed_tugs.at(-1);
+  return task.tug_id ? `Reassigned from ${previous} to ${task.tug_id} after a tug fault.`
+    : `${previous} stopped with a fault. Waiting for a replacement tug.`;
+}
+
 const outcomes = [
   { id: 'delivered', label: 'Delivered' },
   { id: 'in-progress', label: 'In progress' },
@@ -42,6 +49,7 @@ function TaskResults({ tasks, title }: { tasks: Task[]; title: string }) {
       </summary>
       <dl>
         <div><dt>Assigned tug</dt><dd>{task.tug_id ?? '—'}</dd></div>
+        {task.failed_tugs?.length ? <div><dt>Fault recovery</dt><dd>{faultReassignment(task)}</dd></div> : null}
         <div><dt>Assigned ULD</dt><dd>{task.uld_id ?? '—'}{task.uld_uid && <span className="task-uid">{task.uld_uid}</span>}</dd></div>
         <div><dt>Route</dt><dd>{task.stand && task.collection
           ? task.operation === 'ARRIVAL' ? `${task.stand} → ${task.collection}` : `${task.collection} → ${task.stand}`

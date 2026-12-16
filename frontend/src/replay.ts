@@ -14,7 +14,7 @@ type TaskStatus = {
   task_id: string; flight_id?: string; tug_id?: string; uld_id?: string; uld_uid?: string;
   operation?: string;
   priority?: string; collection?: string; stand?: string; etd?: string; status: string;
-  cancel_reason?: string; operator_until?: string; automatic_requested?: boolean;
+  cancel_reason?: string; operator_until?: string; automatic_requested?: boolean; failed_tugs?: string[];
 };
 export type Task = TaskStatus & {
   case_id?: string; updated_at: string; recorded_at?: string; alerts: number; latest_alert?: string;
