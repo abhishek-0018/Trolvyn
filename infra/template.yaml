@@ -254,7 +254,7 @@ Resources:
         ViewerCertificate: { CloudFrontDefaultCertificate: true }
         Origins:
           - Id: trolvyn-ec2
-            DomainName: !GetAtt AppFaultDeliveryInstance.PublicDnsName
+            DomainName: !GetAtt AppUiCleanupInstance.PublicDnsName
             CustomOriginConfig: { HTTPPort: 8080, OriginProtocolPolicy: http-only }
             OriginCustomHeaders:
               - HeaderName: X-Trolvyn-Origin
@@ -331,7 +331,7 @@ Resources:
   AppProfile:
     Type: AWS::IAM::InstanceProfile
     Properties: { Roles: [!Ref AppRole] }
-  AppFaultDeliveryInstance:
+  AppUiCleanupInstance:
     Type: AWS::EC2::Instance
     CreationPolicy:
       ResourceSignal: { Count: 1, Timeout: PT20M }
@@ -354,7 +354,7 @@ Resources:
           #!/bin/bash
           set -euo pipefail
           dnf install -y aws-cfn-bootstrap
-          trap '/opt/aws/bin/cfn-signal -e $? --stack "${AWS::StackName}" --resource AppFaultDeliveryInstance --region "${AWS::Region}"' EXIT
+          trap '/opt/aws/bin/cfn-signal -e $? --stack "${AWS::StackName}" --resource AppUiCleanupInstance --region "${AWS::Region}"' EXIT
           export AWS_DEFAULT_REGION='${AWS::Region}'
           install -d /opt/trolvyn
           aws s3 cp 's3://${ArtifactBucket}/${ReleaseKey}' /opt/trolvyn/release.tar.gz
@@ -402,5 +402,5 @@ Outputs:
   IotEndpoint: { Value: !Ref IotEndpoint }
   IotDataTopic: { Value: trolvyn/T01/data }
   UserPoolId: { Value: !Ref DashboardUsers }
-  InstanceId: { Value: !Ref AppFaultDeliveryInstance }
+  InstanceId: { Value: !Ref AppUiCleanupInstance }
   AdminUrl: { Value: !Sub 'https://${Dashboard.DomainName}/admin' }

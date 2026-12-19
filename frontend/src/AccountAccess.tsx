@@ -108,7 +108,6 @@ export function SignIn() {
           setError('');
         }}>Back to sign in</button>}
       </form>
-      <span className="mode">SIMULATED</span>
     </section>
   </main>;
 }

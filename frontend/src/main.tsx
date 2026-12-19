@@ -142,7 +142,6 @@ function Dashboard() {
     </aside>
     <header className="page-header">
       <span className="page-location">{page[1]}</span>
-      <span className="mode">SIMULATED</span>
       <span className="connection" data-status={link} role="status">Connection · <span>{link}</span></span>
       <form method="post" action="/auth/logout"><button className="secondary-action">Sign out</button></form>
     </header>
@@ -175,13 +174,6 @@ function Dashboard() {
             {selected && <button type="button" className="secondary-action" onClick={() => setSelectedId('')}>Follow live</button>}
           </div>
         </div>
-        <details className="data-flow">
-          <summary>Data flow</summary>
-          <ul>
-            <li>Flight app → HTTPS → flight storage and task planning → dashboard</li>
-            <li>Tug sender → AWS IoT Core → telemetry processing and storage → dashboard</li>
-          </ul>
-        </details>
       </>}
     </main>
   </div>;

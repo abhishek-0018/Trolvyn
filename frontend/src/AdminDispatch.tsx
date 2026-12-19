@@ -152,7 +152,6 @@ export function AdminDispatch() {
     <header className="admin-toolbar">
       <a className="admin-home" href="/"><BrandLogo /></a>
       <a className="admin-back" href="/">← Fleet dashboard</a>
-      <span className="mode">SIMULATED</span>
       <form method="post" action="/auth/logout"><button className="secondary-action">Sign out</button></form>
     </header>
     <main>
