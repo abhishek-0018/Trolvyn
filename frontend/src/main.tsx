@@ -61,8 +61,8 @@ function useOutOfOperation(samples: { row: Telemetry & { received_at: string | n
   return offline;
 }
 
-function TugStatus({ samples, tasks, outOfOperation }: {
-  samples: { row: Telemetry }[]; tasks: Task[]; outOfOperation: Set<string>;
+function TugStatus({ samples, tasks, outOfOperation, run }: {
+  samples: { row: Telemetry }[]; tasks: Task[]; outOfOperation: Set<string>; run?: FleetRun | null;
 }) {
   return <section className="task-card fleet-status" aria-labelledby="fleet-status-heading">
     <header><h2 id="fleet-status-heading">Tug status</h2></header>
@@ -86,6 +86,10 @@ function TugStatus({ samples, tasks, outOfOperation }: {
           {active && <a href={`/tracking?task=${encodeURIComponent(active.task_id)}`}>{[active.task_id, active.flight_id].filter(Boolean).join(' · ')}</a>}
         </li>;
       })}
+      {run && <li><div><strong>{hardwareTugId}</strong>
+        <span>{run.event === 'READY' ? 'Available · parked' : run.status}</span></div>
+        <a href={`/tracking?task=${encodeURIComponent(run.id)}`}>{run.id} · {run.flight}</a>
+      </li>}
     </ul>
   </section>;
 }
@@ -110,7 +114,6 @@ function TelemetryFreshness({ receivedAt, hasSamples }: { receivedAt?: string; h
 const pages = [
   ['/', 'Tasks overview', 'dashboard-icon'], ['/tracking', 'Live tracking', 'tracking-icon'],
   ['/alerts', 'Alerts', 'alerts-icon'], ['/analysis', 'Task analysis', 'analysis-icon'],
-  ['/physical', 'Physical demo', 'tracking-icon'],
 ] as const;
 
 function Dashboard() {
@@ -118,17 +121,26 @@ function Dashboard() {
   const [selectedId, setSelectedId] = useState(() => new URLSearchParams(window.location.search).get('task') ?? '');
   const path = window.location.pathname.replace(/\/$/, '') || '/';
   const page = pages.find(([url]) => url === path) ?? pages[0];
-  const tasks = useMemo(() => readTasks(traces), [traces]);
-  const alertHistory = useMemo(() => readAlertHistory(traces), [traces]);
+  const { data: hardware, disconnected } = useHardwareFleet();
+  const fleet = useMemo(() => fleetRecords(hardware), [hardware]);
+  const tasks = useMemo(() => [...readTasks(traces), ...fleet.tasks], [traces, fleet]);
+  const alertHistory = useMemo(() => [...readAlertHistory(traces), ...fleet.alerts]
+    .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '')), [traces, fleet]);
   const samples = useMemo(() => readRows(traces).sensors.sort((a, b) =>
     Date.parse(String(b.row.ts)) - Date.parse(String(a.row.ts))), [traces]);
   const outOfOperation = useOutOfOperation(samples, stream_id);
   const selected = tasks.find(task => task.task_id === selectedId);
   const rows = selected ? samples.filter(({ row }) => row.task_id === selected.task_id) : samples;
   const task = selected ?? tasks.find(task => task.task_id === rows[0]?.row.task_id);
-  const latestReceipt = samples.flatMap(({ row }) => row.received_at && Number.isFinite(Date.parse(row.received_at))
+  const focusedRun = selected ? fleet.runs.find(run => run.id === selected.task_id)
+    : hardware?.task && !['READY', 'PREPARING', 'READY_TO_START'].includes(hardware.task.event)
+      && (!rows.length || Date.parse(hardware.task.updated_at ?? '') >=
+        Date.parse(rows[0].row.received_at ?? String(rows[0].row.ts)))
+      ? hardware.task : undefined;
+  const lastSampleReceipt = samples.flatMap(({ row }) => row.received_at && Number.isFinite(Date.parse(row.received_at))
     ? [row.received_at] : []).reduce<string | undefined>((latest, value) =>
       !latest || Date.parse(value) > Date.parse(latest) ? value : latest, undefined);
+  const latestReceipt = focusedRun?.updated_at ?? lastSampleReceipt;
 
   return <div className="app-shell operations-shell ground-workspace">
     <aside className="app-sidebar">
@@ -148,11 +160,12 @@ function Dashboard() {
     </header>
     <main>
       {page[0] === '/' && <>
-        <TasksOverview tasks={tasks} alerts={alertHistory} canDispatch={Boolean(can_dispatch)} />
+        <TasksOverview tasks={tasks} alerts={alertHistory} canDispatch={Boolean(can_dispatch)}
+          controls={id => hardware?.task?.id === id
+            ? <TugControls key={id} run={hardware.task} disconnected={disconnected} /> : null} />
       </>}
       {page[0] === '/alerts' && <AlertsPage tasks={tasks} alerts={alertHistory} canAcknowledge={Boolean(can_acknowledge)} />}
       {page[0] === '/analysis' && <TaskAnalysis tasks={tasks} alertHistory={alertHistory} />}
-      {page[0] === '/physical' && <PhysicalDemo />}
       {page[0] === '/tracking' && <>
         <header className="workspace-title">
           <div><h1>Live tracking</h1><p>Follow tug movement, stand routes, and fleet availability.</p></div>
@@ -166,12 +179,15 @@ function Dashboard() {
           </label>
         </header>
         <div className="airside">
-          <RouteMap key={stream_id} route={route} rows={rows} task={task} tasks={tasks}
-            selectedTaskId={selected?.task_id} outOfOperation={outOfOperation} />
+          {focusedRun ? <FleetRoute run={focusedRun} /> :
+            <RouteMap key={stream_id} route={route} rows={rows} task={task} tasks={tasks}
+              selectedTaskId={selected?.task_id} outOfOperation={outOfOperation} />}
           <div className="route-sidebar">
-            <TugStatus samples={samples} tasks={tasks} outOfOperation={outOfOperation} />
+            <TugStatus samples={samples} tasks={tasks} outOfOperation={outOfOperation} run={hardware?.task} />
+            {focusedRun && hardware?.task?.id === focusedRun.id &&
+              <TugControls key={focusedRun.id} run={focusedRun} disconnected={disconnected} />}
             <section className="task-card">
-              <TelemetryFreshness receivedAt={latestReceipt} hasSamples={samples.length > 0} />
+              <TelemetryFreshness receivedAt={latestReceipt} hasSamples={Boolean(focusedRun) || samples.length > 0} />
             </section>
             {selected && <button type="button" className="secondary-action" onClick={() => setSelectedId('')}>Follow live</button>}
           </div>
@@ -185,4 +201,4 @@ const entry = window.location.pathname.replace(/\/$/, '');
 createRoot(document.getElementById('root')!).render(
   entry === '/signin' ? <SignIn /> : entry === '/admin' ? <AdminDispatch /> : <Dashboard />
 );
-import { PhysicalDemo } from './PhysicalDemo';
+import { FleetRoute, fleetRecords, hardwareTugId, TugControls, useHardwareFleet, type FleetRun } from './PhysicalDemo';

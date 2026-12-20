@@ -12,6 +12,7 @@ const labels: Record<string, string> = {
   RETURNING: 'Returning without delivery', BLOCKED: 'Blocked',
   TO_PICKUP: 'Heading to pickup', SCANNING: 'Checking ULD', TO_STAND: 'Heading to stand',
   TO_BHS: 'Heading to baggage handling',
+  ACKNOWLEDGED: 'Tug acknowledged', LOADING: 'Loading',
   UNLOADING: 'Unloading',
   TO_CHARGE: 'Heading to charging station', CHARGING: 'Charging', TO_PARK: 'Returning to tug stand',
   PARKED: 'Parked at tug stand',
@@ -58,6 +59,9 @@ function TaskResults({ tasks, title }: { tasks: Task[]; title: string }) {
         <div><dt>Scheduled ETD (IST)</dt><dd><time dateTime={task.etd}>{time(task.etd)}</time></dd></div>
         <div><dt>Status recorded (IST)</dt><dd><time dateTime={task.recorded_at}>{time(task.recorded_at)}</time></dd></div>
         <div><dt>Recorded alerts</dt><dd>{task.alerts}{task.latest_alert && ` · ${task.latest_alert.replaceAll('_', ' ')}`}</dd></div>
+        {task.timeline?.length ? <div><dt>Task timeline</dt><dd>
+          <ol>{task.timeline.map((event, i) => <li key={i}>{event}</li>)}</ol>
+        </dd></div> : null}
         {task.cancel_reason && <div><dt>Cancellation reason</dt><dd>{task.cancel_reason}</dd></div>}
       </dl>
     </details>)}

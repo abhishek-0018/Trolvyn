@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { faultReassignment, taskStatusLabel } from './TaskAnalysis';
 import type { RecordedAlert, Task } from './replay';
 
@@ -23,6 +23,14 @@ const alertDetails: Record<string, { title: string; cause: string; impact: strin
     title: 'Route blocked', cause: 'The tug detected an obstacle within its configured stopping threshold.',
     impact: 'The tug pauses and the route is held for dispatch until the blockage clears.',
   },
+  SENSOR_STOP: {
+    title: 'Distance sensor unavailable', cause: 'The tug lost its valid front-distance reading.',
+    impact: 'The tug stopped until the sensor recovers and an operator resumes the task.',
+  },
+  LINK_STOP: {
+    title: 'Tug connection interrupted', cause: 'The motor controller stopped receiving its communication heartbeat.',
+    impact: 'The tug stopped and awaits a resume command after connectivity returns.',
+  },
   RFID_FLAG_DISAGREEMENT: {
     title: 'RFID check disagreement', cause: 'The reported match flag disagrees with the cloud’s tag comparison.',
     impact: 'The load identity needs checking before treating the pickup as confirmed.',
@@ -45,9 +53,10 @@ function AlertAcknowledgment({ alert, enabled }: { alert: RecordedAlert; enabled
     setBusy(true);
     setError('');
     try {
-      const response = await fetch('/api/alerts/acknowledge', {
+      const response = await fetch(alert.physical ? '/api/physical' : '/api/alerts/acknowledge', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ seq: alert.seq, trace_id: alert.traceId }),
+        body: JSON.stringify(alert.physical ? { action: 'acknowledge', task_id: alert.taskId, seq: alert.seq }
+          : { seq: alert.seq, trace_id: alert.traceId }),
       });
       const result = await response.json();
       setReauthenticate(response.status === 401);
@@ -60,7 +69,7 @@ function AlertAcknowledgment({ alert, enabled }: { alert: RecordedAlert; enabled
   return <div className="alert-actions">
     {acknowledged ? <span>Acknowledged by <strong>{operator ?? 'Operator not recorded'}</strong> at{' '}
       <time dateTime={acknowledged}>{istTime.format(Date.parse(acknowledged))} IST</time></span>
-      : enabled && alert.traceId && !alert.resolvedAt && <button type="button" className="secondary-action" disabled={busy}
+      : enabled && (alert.traceId || alert.physical) && !alert.resolvedAt && <button type="button" className="secondary-action" disabled={busy}
         onClick={() => void acknowledge()}>{busy ? 'Acknowledging…' : 'Acknowledge alert'}</button>}
     {error && <p role="alert">{error}</p>}
     {reauthenticate && <a href="/signin">Sign in again</a>}
@@ -95,7 +104,7 @@ export function AlertsPage({ tasks, alerts, canAcknowledge }: {
         const state = task?.status === 'DONE' ? 'Delivered' : task?.status === 'CANCELED' ? 'Canceled'
           : task?.status === 'RETURNING' ? 'Ended without delivery' : task?.status === 'QUEUED' ? 'Awaiting assignment'
           : task ? taskStatusLabel(task.status) : undefined;
-        return <details className="workspace-card alert-card" key={`${alert.seq}:${alert.traceId}`}>
+        return <details className="workspace-card alert-card" key={`${alert.taskId}:${alert.seq}:${alert.traceId}`}>
           <summary><span><strong>{explanation?.title ?? alert.code.replaceAll('_', ' ')}</strong>
             <small>{alert.taskId}{task?.flight_id && ` · ${task.flight_id}`}{task?.stand && ` · ${task.stand}`}</small></span>
             <span className="alert-state" data-recovered={Boolean(alert.resolvedAt)}>{alert.resolvedAt ? 'Resolved' : 'Active'}</span>
@@ -105,6 +114,7 @@ export function AlertsPage({ tasks, alerts, canAcknowledge }: {
             {alert.resolvedAt && <p>Recovery recorded at <time dateTime={alert.resolvedAt}>
               {istTime.format(Date.parse(alert.resolvedAt))} IST</time></p>}
             <section><h2>What happened</h2><p>{explanation?.cause ?? 'The tug reported this alert.'}</p></section>
+            {alert.distanceMm !== undefined && <p>Distance at stop <strong>{alert.distanceMm} mm</strong></p>}
             <section><h2>Operational impact</h2><p>{explanation?.impact ?? 'Review this task and its latest status.'}</p></section>
             {state && <p>Current task status <strong>{state}</strong></p>}
             <AlertAcknowledgment alert={alert} enabled={canAcknowledge} />
@@ -211,7 +221,9 @@ function taskPriority(task: Task, activeAlerts: Set<string>) {
   return 3;
 }
 
-export function TasksOverview({ tasks, alerts, canDispatch }: { tasks: Task[]; alerts: RecordedAlert[]; canDispatch: boolean }) {
+export function TasksOverview({ tasks, alerts, canDispatch, controls }: {
+  tasks: Task[]; alerts: RecordedAlert[]; canDispatch: boolean; controls?: (taskId: string) => ReactNode;
+}) {
   const [filter, setFilter] = useState<Filter>('all');
   const today = todaysAlerts(alerts);
   const todayTasks = new Set(today.map(alert => alert.taskId));
@@ -231,8 +243,13 @@ export function TasksOverview({ tasks, alerts, canDispatch }: { tasks: Task[]; a
       <div><h2>{task.flight_id ?? task.task_id}</h2><p><strong className="task-reference">{task.task_id}</strong> · {task.uld_id ?? 'ULD pending'}</p></div>
       <div className="task-movement"><strong>{task.operation === 'ARRIVAL' ? task.stand : task.collection} → {task.operation === 'ARRIVAL' ? task.collection : task.stand}</strong>
         <small>{task.tug_id ?? 'Unassigned'}</small></div>
-      <span className="tug-status" data-state={task.status}>{taskStatusLabel(task.status)}</span>
+      <span className="tug-status" data-state={task.status} title={task.status_detail}>{taskStatusLabel(task.status)}</span>
     </div>
+    {task.status_detail && <p className="task-note">{task.status_detail}</p>}
+    {task.timeline?.length ? <details className="task-note">
+      <summary>Task timeline</summary><ol>{task.timeline.map((event, i) => <li key={i}>{event}</li>)}</ol>
+    </details> : null}
+    {controls?.(task.task_id)}
     {task.cancel_reason && <p className="task-note">{task.cancel_reason}</p>}
     {task.failed_tugs?.length ? <p className="task-note">{faultReassignment(task)}</p> : null}
     {task.status === 'QUEUED' && canDispatch && <Assignment task={task} />}

@@ -57,7 +57,7 @@ def main():
             raise SystemExit("The readiness check is no longer active.")
         if task["event"] == "READY_TO_START":
             request({"action": "launch", "task_id": task_id})
-            print("Task assigned. Watch or cancel it at " + args.site.rstrip("/") + "/physical")
+            print("Task assigned. Watch or cancel it at " + args.site.rstrip("/") + "/tracking?task=" + task_id)
             return
         if task["status"].startswith("Start refused"):
             raise SystemExit(task["status"])
