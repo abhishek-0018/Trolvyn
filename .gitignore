@@ -5,3 +5,4 @@ frontend/dist/
 infra/.deps/
 infra/.build/
 device/certs/
+device/prototype/host_test/build/
