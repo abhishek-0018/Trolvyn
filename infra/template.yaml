@@ -93,6 +93,7 @@ Resources:
           TROLVYN_ALERTS_TABLE: !Ref Alerts
           TROLVYN_POSITIONS_TABLE: !Ref Positions
           TROLVYN_TRACE_TABLE: !Ref Trace
+          TROLVYN_PHYSICAL_TABLE: !Ref PhysicalDemo
       Role: !GetAtt TelemetryRole.Arn
 
   TelemetryLogs:
@@ -117,11 +118,36 @@ Resources:
                 Resource: [!GetAtt Tasks.Arn, !GetAtt Telemetry.Arn, !GetAtt Positions.Arn, !GetAtt Trace.Arn]
               - { Effect: Allow, Action: 'dynamodb:Scan', Resource: !GetAtt Telemetry.Arn }
               - { Effect: Allow, Action: 'dynamodb:PutItem', Resource: !GetAtt Alerts.Arn }
+              - { Effect: Allow, Action: [dynamodb:GetItem, dynamodb:PutItem], Resource: !GetAtt PhysicalDemo.Arn }
               - { Effect: Allow, Action: 'sqs:SendMessage', Resource: !GetAtt IoTDeadLetter.Arn }
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-iot:log-stream:*'
 
+  PhysicalDemo:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: id, AttributeType: S }]
+      KeySchema: [{ AttributeName: id, KeyType: HASH }]
+  PhysicalRule:
+    Type: AWS::IoT::TopicRule
+    DependsOn: [PhysicalInvoke, TelemetryLogs]
+    Properties:
+      RuleName: !Sub '${IotRulePrefix}_physical'
+      TopicRulePayload:
+        AwsIotSqlVersion: '2016-03-23'
+        RuleDisabled: false
+        Sql: "SELECT device_id, task_id, event, seq, front_mm, topic(2) AS source_device FROM 'lab/esp8266-lab01/events'"
+        Actions: [{ Lambda: { FunctionArn: !GetAtt TelemetryFunction.Arn } }]
+  PhysicalInvoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref TelemetryFunction
+      Principal: iot.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${IotRulePrefix}_physical'
   DataRule:
     Type: AWS::IoT::TopicRule
     DependsOn: [DataInvoke, TelemetryLogs]
@@ -319,12 +345,14 @@ Resources:
                 Resource: [!GetAtt Flights.Arn, !GetAtt Tasks.Arn, !GetAtt Telemetry.Arn,
                            !GetAtt Alerts.Arn, !GetAtt Positions.Arn, !GetAtt Trace.Arn, !GetAtt DispatchAudit.Arn]
               - { Effect: Allow, Action: 'dynamodb:UpdateItem', Resource: !GetAtt Trace.Arn }
+              - { Effect: Allow, Action: [dynamodb:GetItem, dynamodb:PutItem], Resource: !GetAtt PhysicalDemo.Arn }
               - Effect: Allow
                 Action: 'iot:Publish'
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/trolvyn/T01/data'
                   - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/trolvyn/T02/data'
                   - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/trolvyn/T03/data'
+                  - !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/lab/esp8266-lab01/commands'
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogStreams]
                 Resource: !GetAtt AppLogs.Arn
@@ -370,6 +398,7 @@ Resources:
           TROLVYN_POSITIONS_TABLE=${Positions}
           TROLVYN_TRACE_TABLE=${Trace}
           TROLVYN_DISPATCH_AUDIT_TABLE=${DispatchAudit}
+          TROLVYN_PHYSICAL_TABLE=${PhysicalDemo}
           TROLVYN_SHADOW_MODEL=/opt/trolvyn/ml/output/trolvyn-dispatch.joblib
           TROLVYN_TOKEN_PARAMETER=${FlightTokenParameter}
           TROLVYN_IOT_ENDPOINT=${IotEndpoint}

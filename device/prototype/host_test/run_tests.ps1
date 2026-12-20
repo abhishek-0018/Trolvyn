@@ -1,6 +1,6 @@
 # Builds the host-side firmware harness with g++ and runs every scenario in its own process.
 # Usage: powershell -ExecutionPolicy Bypass -File device\prototype\host_test\run_tests.ps1 [scenario ...]
-param([string[]]$Scenario)
+param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Scenario)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $build = Join-Path $here 'build'

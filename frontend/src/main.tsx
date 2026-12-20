@@ -110,6 +110,7 @@ function TelemetryFreshness({ receivedAt, hasSamples }: { receivedAt?: string; h
 const pages = [
   ['/', 'Tasks overview', 'dashboard-icon'], ['/tracking', 'Live tracking', 'tracking-icon'],
   ['/alerts', 'Alerts', 'alerts-icon'], ['/analysis', 'Task analysis', 'analysis-icon'],
+  ['/physical', 'Physical demo', 'tracking-icon'],
 ] as const;
 
 function Dashboard() {
@@ -151,6 +152,7 @@ function Dashboard() {
       </>}
       {page[0] === '/alerts' && <AlertsPage tasks={tasks} alerts={alertHistory} canAcknowledge={Boolean(can_acknowledge)} />}
       {page[0] === '/analysis' && <TaskAnalysis tasks={tasks} alertHistory={alertHistory} />}
+      {page[0] === '/physical' && <PhysicalDemo />}
       {page[0] === '/tracking' && <>
         <header className="workspace-title">
           <div><h1>Live tracking</h1><p>Follow tug movement, stand routes, and fleet availability.</p></div>
@@ -183,3 +185,4 @@ const entry = window.location.pathname.replace(/\/$/, '');
 createRoot(document.getElementById('root')!).render(
   entry === '/signin' ? <SignIn /> : entry === '/admin' ? <AdminDispatch /> : <Dashboard />
 );
+import { PhysicalDemo } from './PhysicalDemo';

@@ -44,6 +44,7 @@ inline bool sensorInitOk = true, sensorTimeout = false;
 inline bool wifiUp = true, brokerUp = true;
 inline unsigned long handshakeMs = 0, espStallUntil = 0;
 inline int connects = 0;
+inline int keepAlive = 15;  // PubSubClient default, in seconds.
 inline std::string subscribed;
 inline int subQos = -1;
 inline std::vector<Msg> published, failedPublishes;

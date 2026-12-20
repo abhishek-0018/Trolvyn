@@ -47,6 +47,10 @@ def ingest_iot(event, store, trace_id=None, *, received_at=None):
 
 
 def handler(event, context):
+    if isinstance(event, dict) and event.get("source_device") == "esp8266-lab01":
+        from backend.physical_demo import handler as physical_handler
+
+        return physical_handler(event, context)
     trace_id = context.aws_request_id
     received_at = now()
     detail = {"mode": "SIMULATED", "received_at": received_at, "request_id": trace_id}

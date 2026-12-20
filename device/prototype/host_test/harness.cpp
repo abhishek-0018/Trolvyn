@@ -88,7 +88,7 @@ static void step() {
 static long nanoEvTime(const std::string &name) {
   for (auto &e : sim::nanoEvents) {
     char task[32], ev[32];
-    if (sscanf(e.second.c_str(), "EV %31s %31s", task, ev) == 2 && name == ev) return (long)e.first;
+    if (sscanf(e.second.c_str(), "EV %*d %31s %31s", task, ev) == 2 && name == ev) return (long)e.first;
   }
   return -1;
 }
@@ -135,6 +135,11 @@ static int evCount(const std::string &name) {
   return n;
 }
 static bool has(const std::string &name) { return evTime(name) >= 0; }
+static Ev lastEv(const std::string &name) {  // Empty fields if never published.
+  Ev found{0, "", "", "", ""};
+  for (auto &e : events()) if (e.name == name) found = e;
+  return found;
+}
 static std::string names() {
   std::string s;
   for (auto &e : events()) s += (s.empty() ? "" : ",") + e.name;
@@ -173,15 +178,16 @@ static void benchMotorsOff() {
   sim::motorPower = false;
   boot();
   check(host::subscribed == esp_fw::COMMANDS && host::subQos == 1, "ESP subscribed to lab/esp8266-lab01/commands at QoS 1");
+  check(host::keepAlive == 3, "MQTT keep-alive set to 3 s");
   long t0 = (long)host::now;
   send(startJson());
   run(3000);
-  check(contains(host::espToNano.sent, "START TASK001 CMD001\n"), "ESP forwarded \"START TASK001 CMD001\" to the Nano over serial");
+  check(contains(host::espToNano.sent, "START TASK001 CMD001*"), "ESP forwarded \"START TASK001 CMD001\" to the Nano over serial");
   long ta = evTime("TASK_ACCEPTED");
   check(ta >= 0 && ta - t0 <= 200, fmt("TASK_ACCEPTED published %ld ms after the MQTT command", ta - t0));
   auto ev = events();
-  std::string expected = "{\"device_id\":\"esp8266-lab01\",\"task_id\":\"TASK001\",\"event\":\"TASK_ACCEPTED\",\"front_mm\":500}";
-  check(!ev.empty() && ev[0].payload == expected, "TASK_ACCEPTED payload: " + (ev.empty() ? std::string("(none)") : ev[0].payload));
+  std::string expected = "{\"device_id\":\"esp8266-lab01\",\"task_id\":\"TASK001\",\"event\":\"TASK_ACCEPTED\",\"front_mm\":500,\"seq\":0,\"age_ms\":";
+  check(!ev.empty() && ev[0].payload.rfind(expected, 0) == 0, "TASK_ACCEPTED payload: " + (ev.empty() ? std::string("(none)") : ev[0].payload));
   check(names() == "TASK_ACCEPTED,TO_PICKUP,ENCODER_FAULT", "Event order: " + names());
   long tf = evTime("ENCODER_FAULT");
   check(tf >= 0 && tf - ta >= 850 && tf - ta <= 1000,
@@ -248,12 +254,15 @@ static void obstacleStopResume() {
   check(has("OBSTACLE_STOP") && ev.back().front == "80", "OBSTACLE_STOP published with front_mm 80");
   send(verbJson("RESUME"));
   run(500);
-  check(!has("RESUMED") && motorsOff(), "RESUME ignored while the object is still at 80 mm");
+  check(!has("RESUMED") && motorsOff() && lastEv("RESUME_REJECTED_OBSTACLE").front == "80",
+        "RESUME refused with RESUME_REJECTED_OBSTACLE (front_mm 80) while the object is still there");
   host::range_mm = 115;
   run(200);
   send(verbJson("RESUME"));
   run(500);
-  check(!has("RESUMED") && motorsOff() && evCount("OBSTACLE_STOP") == 1, "At 115 mm (between 100 and 130) RESUME is ignored and no new stop is reported");
+  check(!has("RESUMED") && motorsOff() && evCount("OBSTACLE_STOP") == 1 && evCount("RESUME_REJECTED_OBSTACLE") == 2 &&
+        lastEv("RESUME_REJECTED_OBSTACLE").front == "115",
+        "At 115 mm (between 100 and 130) RESUME is refused again (front_mm 115) and no new stop is reported");
   host::range_mm = 500;
   run(100);
   send(verbJson("RESUME"));
@@ -275,11 +284,15 @@ static void encoderFault() {
   check(has("ENCODER_FAULT") && dt >= 880 && dt <= 1000, fmt("ENCODER_FAULT published %ld ms after the left encoder froze", dt));
   check(motorsOff() && nano_fw::phase == nano_fw::Fault, "Motors off and Nano in Fault");
   info(fmt("Right wheel moved %lu more ticks (~%lu cm) before the stop", sim::ticksR - rightAt, sim::ticksR - rightAt));
-  size_t n = events().size();
   send(verbJson("RESUME"));
   send(startJson("TASK002", "CMD002"));
   run(1000);
-  check(events().size() == n && motorsOff(), "RESUME and a new START are ignored after a fault (tug stays stopped)");
+  check(lastEv("RESUME_REJECTED_FAULT").task == "TASK001" && lastEv("REJECTED_BUSY").task == "TASK002" &&
+        motorsOff() && nano_fw::phase == nano_fw::Fault,
+        "After a fault, RESUME gets RESUME_REJECTED_FAULT and a new START gets REJECTED_BUSY; the tug stays stopped");
+  send(verbJson("RESET"));
+  run(300);
+  check(lastEv("READY").task == "TASK001" && nano_fw::phase == nano_fw::Idle && motorsOff(), "RESET after the fault: READY, Nano idle, motors off");
 }
 
 static void reconnectAndFinish() {
@@ -293,9 +306,8 @@ static void reconnectAndFinish() {
   check(has("AT_STAND"), "Task reaches the stand after the link recovers: " + names());
 }
 
-// Slow wheels (4 s per leg) so the link timeout happens mid-leg.
+// Link drops early in the pickup leg, so the link timeout fires mid-leg.
 static void linkLossMidLeg() {
-  sim::scaleL = sim::scaleR = 0.5;
   boot();
   send(startJson());
   runUntil([] { return sim::ticksL >= 10; }, 5000);
@@ -305,14 +317,14 @@ static void linkLossMidLeg() {
   long stopAt = nanoEvTime("LINK_STOP");
   check(stopAt >= 0 && motorsOff() && nano_fw::interrupted == nano_fw::Pickup,
         fmt("Nano stopped mid-leg with LINK_STOP %ld ms after MQTT dropped", stopAt - (long)t));
-  check(stopAt - (long)t <= 3000, "Stop came within 3 s (last PING up to 0.5 s old + 2.5 s timeout)");
-  info(fmt("Tug drove %lu more ticks (~%lu cm at 1 tick/cm) after the link dropped, at 25 ticks/s", sim::ticksL - ticksAt, sim::ticksL - ticksAt));
+  check(stopAt - (long)t <= 1200, "Stop came within 1.2 s (last PING up to 0.2 s old + 1 s timeout)");
+  info(fmt("Tug drove %lu more ticks (~%lu cm at 1 tick/cm) after the link dropped, at 50 ticks/s", sim::ticksL - ticksAt, sim::ticksL - ticksAt));
   run(100);  // Let the EV line cross the serial wire to the ESP.
-  bool tried = false;
-  for (auto &m : host::failedPublishes) tried |= contains(m.payload, "LINK_STOP");
-  if (!has("LINK_STOP") && tried)
-    finding("LINK_STOP could not be published while MQTT was down and is not resent after reconnecting. The dashboard never learns why the tug stopped.");
+  check(!has("LINK_STOP"), "LINK_STOP not published while MQTT is down");
   reconnectAndFinish();
+  check(has("LINK_STOP") && evTime("LINK_STOP") < evTime("RESUMED"), "LINK_STOP published after reconnecting, before RESUMED");
+  for (auto &e : events())
+    if (e.name == "LINK_STOP") info("Queued event as published: " + e.payload);
   check(has("AT_COLLECTION"), "AT_COLLECTION published (reached after the link recovered)");
 }
 
@@ -320,17 +332,17 @@ static void linkLossMidLeg() {
 static void eventsDuringOutage() {
   boot();
   send(startJson());
-  runUntil([] { return sim::ticksL >= 30; }, 5000);
+  runUntil([] { return sim::ticksL >= 75; }, 5000);  // 25 ticks (~0.5 s) from the collection point.
   host::brokerUp = false;
   runUntil([] { return nanoEvTime("LINK_STOP") >= 0; }, 5000);
   check(nanoEvTime("AT_COLLECTION") >= 0, "Nano reached the collection point during the outage");
   check(nanoEvTime("LINK_STOP") >= 0 && motorsOff() && nano_fw::interrupted == nano_fw::Loading,
         "Nano then blocked with LINK_STOP during the loading pause");
   info(fmt("Link dropped at %d ticks; the 1 m leg ended %ld ms before the link timeout fired",
-           30, nanoEvTime("LINK_STOP") - nanoEvTime("AT_COLLECTION")));
+           75, nanoEvTime("LINK_STOP") - nanoEvTime("AT_COLLECTION")));
   reconnectAndFinish();
-  if (!has("AT_COLLECTION"))
-    finding("AT_COLLECTION happened while MQTT was down and was never published: the ESP drops events it cannot send. The dashboard would miss the arrival at collection.");
+  check(names() == "TASK_ACCEPTED,TO_PICKUP,AT_COLLECTION,LINK_STOP,RESUMED,TO_STAND,AT_STAND",
+        "Events held during the outage were published in order after reconnecting: " + names());
 }
 
 static void commandValidation() {
@@ -352,15 +364,19 @@ static void commandValidation() {
       {"task_id 20 chars", startJson(t20)},
       {"command_id 28 chars", startJson("TASK001", c28)},
       {"STOP with a space in task_id", verbJson("STOP", "TASK 1")},
-      {"unknown verb CANCEL", verbJson("CANCEL")},
+      {"unknown verb PARK", verbJson("PARK")},
   };
   for (auto &c : bad) {
     size_t sentBefore = host::espToNano.sent.size();
     send(c.json);
     run(300);
-    std::string forwarded = host::espToNano.sent.substr(sentBefore);
-    std::string extra;
-    for (size_t p = 0; (p = forwarded.find("PING\n", p)) != std::string::npos;) forwarded.erase(p, 5);
+    std::string all = host::espToNano.sent.substr(sentBefore), forwarded;
+    for (size_t p = 0, q; p < all.size(); p = q + 1) {  // Ignore the ESP's own PING and ACK lines.
+      q = all.find('\n', p);
+      if (q == std::string::npos) q = all.size();
+      std::string line = all.substr(p, q - p);
+      if (line.rfind("PING*", 0) && line.rfind("ACK ", 0)) forwarded += line;
+    }
     check(forwarded.empty() && !has("TASK_ACCEPTED"), std::string("Rejected by the ESP: ") + c.label + (forwarded.empty() ? "" : " (forwarded: " + forwarded + ")"));
   }
   std::string t19 = "T234567890123456789", c27 = "C23456789012345678901234567";
@@ -370,29 +386,43 @@ static void commandValidation() {
 }
 
 static void startRefused() {
-  host::sensorTimeout = true;
-  boot();
+  // A START queued before MQTT connects reaches the Nano before the first PING.
+  nano_fw::setup();
+  esp_fw::setup();
   send(startJson());
-  run(1000);
-  check(contains(host::espToNano.sent, "START TASK001") && !has("TASK_ACCEPTED"), "START refused by the Nano while the distance sensor times out");
+  runUntil([] { return host::connects > 0; }, 10000);
+  run(500);
+  check(lastEv("REJECTED_LINK").task == "TASK001" && !has("TASK_ACCEPTED"),
+        "START delivered right after connecting, before any PING: REJECTED_LINK");
+  host::sensorTimeout = true;
+  run(200);
+  send(startJson());
+  run(500);
+  check(lastEv("REJECTED_SENSOR").front == "-1" && !has("TASK_ACCEPTED"), "START while the distance sensor times out: REJECTED_SENSOR, front_mm -1");
   host::sensorTimeout = false;
   host::range_mm = 120;
   run(200);
   send(startJson());
-  run(1000);
-  check(!has("TASK_ACCEPTED"), "START refused by the Nano with an object at 120 mm (needs 130 mm)");
-  finding("When the Nano refuses START it sends nothing back, so the operator only sees a missing TASK_ACCEPTED.");
+  run(500);
+  check(lastEv("REJECTED_OBSTACLE").front == "120" && !has("TASK_ACCEPTED"), "START with an object at 120 mm (needs 130): REJECTED_OBSTACLE, front_mm 120");
   host::range_mm = 500;
   run(200);
   send(startJson());
   run(500);
   check(has("TASK_ACCEPTED"), "Same START accepted once the path is clear");
+  info("Events published: " + names());
 }
 
 static void operatorStopResume() {
   boot();
   send(startJson());
-  runUntil([] { return sim::ticksL >= 30; }, 5000);
+  runUntil([] { return sim::ticksL >= 20; }, 5000);
+  send(verbJson("RESUME"));
+  run(200);
+  check(!motorsOff() && has("RESUME_REJECTED_NOT_STOPPED"), "RESUME while driving: RESUME_REJECTED_NOT_STOPPED, tug keeps going");
+  send(verbJson("RESET"));
+  run(200);
+  check(!motorsOff() && has("RESET_REJECTED_BUSY") && nano_fw::phase == nano_fw::Pickup, "RESET while driving: RESET_REJECTED_BUSY, tug keeps going");
   send(verbJson("STOP", "TASK999"));
   run(300);
   check(!motorsOff() && !has("OPERATOR_STOP"), "STOP for another task (TASK999) is ignored");
@@ -402,6 +432,9 @@ static void operatorStopResume() {
   check(motorsOff(), fmt("STOP TASK001 stopped the motors after %lu ms", host::now - t));
   runUntil([] { return has("OPERATOR_STOP"); }, 300);
   check(has("OPERATOR_STOP"), "OPERATOR_STOP published");
+  send(verbJson("RESUME", "TASK999"));
+  run(200);
+  check(motorsOff() && lastEv("RESUME_REJECTED_TASK").task == "TASK999", "RESUME for another task: RESUME_REJECTED_TASK, tug stays stopped");
   send(verbJson("RESUME"));
   runUntil([] { return has("RESUMED"); }, 300);
   check(has("RESUMED"), "RESUME accepted");
@@ -417,29 +450,95 @@ static void secondTaskAfterDone() {
   run(1000);
   check(contains(host::espToNano.sent, "START TASK002"), "ESP forwarded START TASK002");
   check(motorsOff() && nano_fw::phase == nano_fw::Done, "Nano stays in Done with motors off");
-  if (evTime("TASK_ACCEPTED", "TASK002") < 0)
-    finding("A second START after AT_STAND is refused silently; the Nano needs a reset before every task.");
+  check(lastEv("REJECTED_BUSY").task == "TASK002", "START at the stand is refused with REJECTED_BUSY (tug must be put back first)");
+  send(verbJson("RESET", "TASK999"));
+  run(300);
+  check(lastEv("RESET_REJECTED_TASK").task == "TASK999" && nano_fw::phase == nano_fw::Done, "RESET naming another task: RESET_REJECTED_TASK");
+  send(verbJson("RESET", "TASK001"));
+  run(300);
+  check(lastEv("READY").task == "TASK001" && nano_fw::phase == nano_fw::Idle && motorsOff(), "RESET TASK001 after Done: READY, Nano idle, motors off");
+  send(startJson());
+  run(300);
+  check(has("REJECTED_DUPLICATE") && nano_fw::phase == nano_fw::Idle && motorsOff(),
+        "Repeated START after RESET is rejected without moving");
+  send(startJson("TASK002", "CMD002"));
+  runUntil([] { return evTime("AT_STAND", "TASK002") >= 0; }, 20000);
+  check(evTime("TASK_ACCEPTED", "TASK002") >= 0 && evTime("AT_STAND", "TASK002") >= 0, "Second task runs to the stand without a power cycle");
+  check(legL() >= 100 && legL() <= 101, fmt("Second task's delivery leg ticks: %ld", legL()));
+  info("Events published: " + names());
+}
+
+static void cancelTask() {
+  boot();
+  send(startJson());
+  runUntil([] { return has("AT_COLLECTION"); }, 20000);
+  send(verbJson("CANCEL"));
+  runUntil([] { return has("CANCELED"); }, 1000);
+  check(has("CANCELED") && motorsOff() && nano_fw::phase == nano_fw::Canceled,
+        "CANCEL stops the tug and confirms cancellation");
+  send(verbJson("RESUME"));
+  run(11000);
+  check(!has("TO_STAND") && motorsOff(), "Canceled task cannot resume or leave after loading");
+  send(verbJson("RESET"));
+  runUntil([] { return has("READY"); }, 1000);
+  check(has("READY") && motorsOff(), "Canceled tug can be reset at the starting point");
 }
 
 static void obstacleDuringLoading() {
   boot();
   send(startJson());
   runUntil([] { return has("AT_COLLECTION"); }, 20000);
-  long at = evTime("AT_COLLECTION");
   run(4000);
-  host::range_mm = 50;
-  runUntil([] { return has("OBSTACLE_STOP"); }, 300);
-  check(has("OBSTACLE_STOP") && motorsOff(), "Object at 50 mm during the loading pause blocks the tug");
-  host::range_mm = 500;
+  host::range_mm = 50;  // Someone loading by hand, 5 cm from the sensor.
   run(2000);
-  send(verbJson("RESUME"));
-  runUntil([] { return has("RESUMED"); }, 300);
+  check(!has("OBSTACLE_STOP") && nano_fw::phase == nano_fw::Loading, "Object at 50 mm during the pause does not block the stationary tug");
+  host::range_mm = 500;
   runUntil([] { return has("TO_STAND"); }, 15000);
-  long afterResume = evTime("TO_STAND") - evTime("RESUMED");
-  check(has("TO_STAND"), "Tug leaves for the stand after RESUME");
-  info(fmt("TO_STAND came %ld ms after RESUMED; total time at collection %ld ms", afterResume, evTime("TO_STAND") - at));
-  if (afterResume >= 9900)
-    finding("An obstacle during the loading pause restarts the full 10 s pause after RESUME. Someone loading by hand within 10 cm of the sensor will block the tug.");
+  long pause = nanoEvTime("TO_STAND") - nanoEvTime("AT_COLLECTION");
+  check(has("TO_STAND") && pause >= 10000 && pause <= 10050, fmt("Tug left on time once clear: pause %ld ms", pause));
+  check(names() == "TASK_ACCEPTED,TO_PICKUP,AT_COLLECTION,TO_STAND", "Events: " + names());
+}
+
+static void obstacleAtDeparture() {
+  boot();
+  send(startJson());
+  runUntil([] { return has("AT_COLLECTION"); }, 20000);
+  run(8000);
+  host::range_mm = 120;  // Between the 100 mm stop and the 130 mm clearance.
+  runUntil([] { return nanoEvTime("OBSTACLE_STOP") >= 0; }, 4000);
+  long waited = nanoEvTime("OBSTACLE_STOP") - nanoEvTime("AT_COLLECTION");
+  check(waited >= 10000 && waited <= 10050 && motorsOff() && !has("TO_STAND"),
+        fmt("Object at 120 mm when the pause ends: OBSTACLE_STOP after %ld ms, tug stays put", waited));
+  run(200);
+  check(lastEv("OBSTACLE_STOP").front == "120", "OBSTACLE_STOP reports front_mm 120");
+  host::range_mm = 500;
+  run(1000);
+  check(!has("TO_STAND"), "Tug does not leave on its own once clear (needs RESUME)");
+  send(verbJson("RESUME"));
+  runUntil([] { return nano_fw::phase != nano_fw::Blocked; }, 1000);
+  unsigned long resumedAt = host::now;
+  runUntil([] { return nano_fw::phase == nano_fw::Delivery; }, 1000);
+  unsigned long gap = host::now - resumedAt;  // Measured on the Nano: events wait for ACKs, motion does not.
+  check(nano_fw::phase == nano_fw::Delivery && gap <= 5, fmt("After RESUME it leaves straight away (%lu ms): the pause was already complete", gap));
+  runUntil([] { return has("AT_STAND"); }, 10000);
+  check(has("AT_STAND"), "Reaches the stand: " + names());
+}
+
+static void stopDuringLoading() {
+  boot();
+  send(startJson());
+  runUntil([] { return has("AT_COLLECTION"); }, 20000);
+  run(3000);
+  send(verbJson("STOP"));
+  runUntil([] { return nanoEvTime("OPERATOR_STOP") >= 0; }, 500);
+  long waitedBefore = nanoEvTime("OPERATOR_STOP") - nanoEvTime("AT_COLLECTION");
+  check(nano_fw::phase == nano_fw::Blocked, fmt("Operator STOP during the pause blocks the tug after %ld ms of waiting", waitedBefore));
+  run(5000);
+  send(verbJson("RESUME"));
+  runUntil([] { return nanoEvTime("TO_STAND") >= 0; }, 15000);
+  long afterResume = nanoEvTime("TO_STAND") - nanoEvTime("RESUMED");
+  check(afterResume >= 10000 - waitedBefore - 5 && afterResume <= 10000 - waitedBefore + 50,
+        fmt("After RESUME the pause continues: left %ld ms later (10000 - %ld already waited)", afterResume, waitedBefore));
 }
 
 static void sensorFaultDriving() {
@@ -461,19 +560,45 @@ static void sensorFaultDriving() {
 static void espStall(unsigned long n) {
   boot();
   send(startJson());
-  runUntil([] { return sim::ticksL >= 40; }, 5000);  // About 1.2 s before AT_COLLECTION.
+  runUntil([] { return sim::ticksL >= 80; }, 5000);  // About 0.4 s before AT_COLLECTION.
   sim::espStallUntil = host::now + n;
+  unsigned long stallEnd = sim::espStallUntil;
   run(n + 3000);
-  bool nanoAt = contains(host::nanoToEsp.sent, "EV TASK001 AT_COLLECTION");
-  bool nanoLink = contains(host::nanoToEsp.sent, "EV TASK001 LINK_STOP");
-  info(fmt("ESP loop blocked for %lu ms while driving; serial bytes dropped by the 64-byte buffer: %lu", n, host::nanoToEsp.dropped));
-  if (n >= 2500) check(nanoLink && motorsOff(), "Nano stopped (LINK_STOP) because pings paused for over 2.5 s");
-  else check(!nanoLink, "Nano kept going (ping gap under 2.5 s)");
-  info("Events published: " + names());
-  if (nanoAt && !has("AT_COLLECTION"))
-    finding(fmt("AT_COLLECTION was sent by the Nano during the %lu ms stall but lost in the full serial buffer, so it was never published.", n));
-  if (nanoLink && !has("LINK_STOP"))
-    finding("LINK_STOP was sent by the Nano but lost in the full serial buffer.");
+  bool nanoLink = nanoEvTime("LINK_STOP") >= 0;
+  info(fmt("ESP loop blocked for %lu ms; serial bytes dropped by the 64-byte buffer: %lu", n, host::nanoToEsp.dropped));
+  if (n >= 1000) check(nanoLink && motorsOff(), "Nano stopped (LINK_STOP) because pings paused for over 1 s");
+  else check(!nanoLink, "Nano kept going (ping gap under 1 s)");
+  std::string emitted;
+  for (auto &e : sim::nanoEvents) {
+    char task[32], ev[32];
+    if (sscanf(e.second.c_str(), "EV %*d %31s %31s", task, ev) == 2 && !contains("," + emitted + ",", std::string(",") + ev + ","))
+      emitted += (emitted.empty() ? "" : ",") + std::string(ev);
+  }
+  check(names() == emitted, "Every event the Nano emitted was published once, in order: " + names());
+  info(fmt("AT_COLLECTION emitted by the Nano at %ld ms, published %ld ms after the stall ended",
+           nanoEvTime("AT_COLLECTION"), evTime("AT_COLLECTION") - (long)stallEnd));
+}
+
+static std::string withChecksum(const std::string &body) {
+  unsigned sum = 0;
+  for (char c : body) sum ^= (unsigned char)c;
+  return body + fmt("*%02X", sum);
+}
+
+// Lines garbled on the serial wire must be ignored in both directions.
+static void corruptLines() {
+  boot();
+  for (const char *line : {"EV 50 TASK001 AT_STAND 500*00\r\n", "EV 51 TASK001 AT_STAND 500\r\n", "EV 52 TASK001 AT_STAND 500*4\r\n"})
+    for (const char *p = line; *p; ++p) host::nanoToEsp.wire.push_back(*p);
+  run(300);
+  check(!has("AT_STAND") && !contains(host::espToNano.sent, "ACK 5"), "ESP ignores and does not ACK Nano lines with a wrong, missing or short checksum");
+  for (std::string line : {std::string("START TASK009 C9*00\n"), std::string("START TASK009 C9\n")})
+    for (char c : line) host::espToNano.wire.push_back(c);
+  run(300);
+  check(!has("TASK_ACCEPTED") && nano_fw::phase == nano_fw::Idle, "Nano ignores START with a wrong or missing checksum");
+  for (char c : withChecksum("START TASK009 C9") + "\n") host::espToNano.wire.push_back(c);
+  run(300);
+  check(evTime("TASK_ACCEPTED", "TASK009") >= 0, "Nano accepts the same START with a correct checksum");
 }
 
 struct Scenario { const char *name, *desc; std::function<void()> fn; };
@@ -483,18 +608,36 @@ static const std::vector<Scenario> scenarios = {
     {"floor_route", "Full route with the left wheel 10% faster", floorRoute},
     {"obstacle_stop_resume", "Obstacle on the delivery leg, hysteresis, resume", obstacleStopResume},
     {"encoder_fault", "Left encoder freezes mid-leg", encoderFault},
-    {"link_loss_mid_leg", "MQTT drops mid-leg (slow wheels), then recovers", linkLossMidLeg},
+    {"link_loss_mid_leg", "MQTT drops early in a leg, then recovers", linkLossMidLeg},
     {"events_during_outage", "Leg ends while MQTT is down, then recovers", eventsDuringOutage},
     {"command_validation", "Malformed and out-of-range commands are rejected", commandValidation},
     {"start_refused", "START refused by the Nano (sensor timeout, object too close)", startRefused},
     {"operator_stop_resume", "Operator STOP and RESUME", operatorStopResume},
-    {"second_task_after_done", "New START after the first task finished", secondTaskAfterDone},
-    {"obstacle_during_loading", "Obstacle during the 10 s loading pause", obstacleDuringLoading},
+    {"second_task_after_done", "RESET after the first task, then a second task", secondTaskAfterDone},
+    {"cancel_task", "Cancel during loading and refuse to resume", cancelTask},
+    {"obstacle_during_loading", "Object near the sensor during the 10 s loading pause", obstacleDuringLoading},
+    {"obstacle_at_departure", "Object in the way when the loading pause ends", obstacleAtDeparture},
+    {"stop_during_loading", "Operator STOP and RESUME during the loading pause", stopDuringLoading},
     {"sensor_fault_driving", "Distance sensor times out while driving", sensorFaultDriving},
-    {"esp_stall_1000", "ESP loop blocked 1.0 s (e.g. TLS or Wi-Fi) while driving", [] { espStall(1000); }},
-    {"esp_stall_1800", "ESP loop blocked 1.8 s while driving", [] { espStall(1800); }},
+    {"esp_stall_600", "ESP loop blocked 0.6 s (e.g. TLS or Wi-Fi) while driving", [] { espStall(600); }},
+    {"esp_stall_1500", "ESP loop blocked 1.5 s while driving", [] { espStall(1500); }},
     {"esp_stall_2600", "ESP loop blocked 2.6 s while driving", [] { espStall(2600); }},
+    {"corrupt_lines", "Serial lines with bad checksums are ignored both ways", corruptLines},
 };
+
+// Every scenario: published event seq numbers must run 0, 1, 2... with no gaps or repeats.
+static void checkSequence() {
+  auto ev = events();
+  if (ev.empty()) return;
+  bool ok = true;
+  std::string seqs;
+  for (size_t i = 0; i < ev.size(); ++i) {
+    std::string s = field(ev[i].payload, "seq");
+    seqs += (i ? "," : "") + s;
+    ok &= s == std::to_string(i);
+  }
+  check(ok, "Event seq numbers have no gaps or repeats: " + seqs);
+}
 
 int main(int argc, char **argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);
@@ -506,6 +649,7 @@ int main(int argc, char **argv) {
     if (s.name == std::string(argv[1])) {
       printf("== %s: %s\n", s.name, s.desc);
       s.fn();
+      checkSequence();
       printf("   %d passed, %d failed\n", g_pass, g_fail);
       return g_fail ? 1 : 0;
     }

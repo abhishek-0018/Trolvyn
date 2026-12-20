@@ -17,6 +17,9 @@ struct JsonValueStub {
   long long i = 0;
   const char *operator|(const char *d) const { return kind == Str ? s.c_str() : d; }
   int operator|(int d) const { return kind == Int && i >= INT_MIN && i <= INT_MAX ? (int)i : d; }
+  unsigned long operator|(unsigned long d) const {
+    return kind == Int && i >= 0 ? static_cast<unsigned long>(i) : d;
+  }
 };
 
 class JsonDocument {

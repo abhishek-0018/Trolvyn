@@ -25,7 +25,7 @@ MAX_ROW_BYTES = 8192
 
 
 def create_server(address, store, routes_csv, token=None, replay=None, *, cloud=False, dashboard_auth=None,
-                  iot_client=None, dispatch_audit=None, members=None):
+                  iot_client=None, dispatch_audit=None, members=None, physical_demo=None):
     replay = replay or LiveReplay(store, routes_csv)
     if cloud and not token:
         raise ValueError("Cloud ingestion requires a bearer token")
@@ -52,6 +52,8 @@ def create_server(address, store, routes_csv, token=None, replay=None, *, cloud=
             cookie = self.headers.get("Cookie")
             if path == "/health":
                 self.reply(200, status="ok")
+            elif path == "/api/physical":
+                self.manage_physical()
             elif dashboard_auth and path in {"/auth/session", "/auth/admin-session"}:
                 status = 401 if not dashboard_auth.session_expiry(cookie) else 204
                 if status == 204 and path == "/auth/admin-session" and not dashboard_auth.is_admin(cookie):
@@ -143,6 +145,9 @@ def create_server(address, store, routes_csv, token=None, replay=None, *, cloud=
 
         def do_POST(self):
             target = urlsplit(self.path)
+            if target.path == "/api/physical":
+                self.manage_physical(write=True)
+                return
             if dashboard_auth and target.path == "/auth/signin":
                 if self.headers.get("Origin") != dashboard_auth.config["site"]:
                     self.reply(403, error="Sign in from the TROLVYN application.")
@@ -237,6 +242,57 @@ def create_server(address, store, routes_csv, token=None, replay=None, *, cloud=
                 self.reply(408, error="Timed out reading the request body")
             except WriteConflict:
                 self.reply(503, error="Another request is committing. Retry this row.")
+
+        def manage_physical(self, *, write=False):
+            from botocore.exceptions import BotoCoreError, ClientError
+
+            if not physical_demo or not dashboard_auth:
+                return self.reply(404, error="Physical demo unavailable.")
+            cookie = self.headers.get("Cookie")
+            member = dashboard_auth.session_expiry(cookie)
+            bearer = bool(token) and compare_digest(
+                self.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()
+            )
+            if not member and not bearer:
+                return self.reply(401, error="Sign in or supply the replay token.")
+            if write and not bearer and self.headers.get("Origin") != dashboard_auth.config["site"]:
+                return self.reply(403, error="Use the dashboard to control the tug.")
+            try:
+                if not write:
+                    return self.reply(200, **physical_demo.update(lambda run: run.snapshot()))
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 1 <= size <= 2048 or self.headers.get_content_type() != "application/json":
+                    raise ValueError("Invalid physical demo request.")
+                self.connection.settimeout(5)
+                body = json.loads(self.rfile.read(size))
+                action = body["action"]
+                if action == "prepare" and bearer:
+                    from scripts.validate_csv import FLIGHT_COLUMNS, validate_flights
+
+                    flight = body["flight"]
+                    if (not isinstance(flight, dict) or set(flight) != set(FLIGHT_COLUMNS)
+                            or not all(isinstance(value, str) for value in flight.values())
+                            or tuple(flight[key] for key in ("operation", "collection", "stand", "uld_ready"))
+                            != ("DEPARTURE", "BHS01", "A1", "true")):
+                        raise ValueError("Use a ready BHS01 to A1 departure.")
+                    validate_flights([("physical flight", flight)], "physical flight", partial=True)
+                    return self.reply(200, task_id=physical_demo.prepare(flight))
+                if action == "launch" and bearer:
+                    physical_demo.launch(body["task_id"])
+                elif action in {"cancel", "resume", "reset"} and member:
+                    physical_demo.control(action, body["task_id"])
+                elif action == "acknowledge" and member:
+                    actor = dashboard_auth.session_actor(cookie)
+                    if not actor:
+                        return self.reply(401, error="Sign in again to acknowledge alerts.")
+                    return self.reply(200, **physical_demo.acknowledge(body["task_id"], body["seq"], actor))
+                else:
+                    return self.reply(403, error="Use the hardware sender to assign or the dashboard to control.")
+                self.reply(200, accepted=True)
+            except (ValueError, TypeError, KeyError, TimeoutError) as error:
+                self.reply(409, error=str(error))
+            except (BotoCoreError, ClientError):
+                self.reply(503, error="Cloud request could not be confirmed. Check the task before retrying.")
 
         def manage_dispatch(self, query, *, write=False):
             from urllib.parse import parse_qs
@@ -445,6 +501,7 @@ def main():
     dashboard_auth = None
     members = None
     iot_client = None
+    physical_demo = None
     if cloud:
         import boto3
         from botocore.config import Config
@@ -469,6 +526,14 @@ def main():
         dashboard_auth = DashboardAuth(lambda: json.loads(ssm.get_parameter(
             Name=os.environ["TROLVYN_AUTH_PARAMETER"])["Parameter"]["Value"]), origin_secret,
             members.enabled if members else None)
+        if table := os.environ.get("TROLVYN_PHYSICAL_TABLE"):
+            from backend.physical_demo import CloudPhysicalDemo, PREFIX
+
+            def publish_physical(command):
+                iot_client.publish(topic=PREFIX + "/commands", payload=json.dumps(command),
+                                   qos=1, retain=False)
+
+            physical_demo = CloudPhysicalDemo(store.client, table, publish_physical)
 
     def stream(socket):
         expires = dashboard_auth.session_expiry(socket.request.headers.get("Cookie")) if dashboard_auth else None
@@ -496,7 +561,7 @@ def main():
         with create_server((args.host, args.port), store, routes,
                            token=token, replay=replay,
                            cloud=cloud, dashboard_auth=dashboard_auth, iot_client=iot_client,
-                           dispatch_audit=dispatch_audit, members=members) as server:
+                           dispatch_audit=dispatch_audit, members=members, physical_demo=physical_demo) as server:
             print(f"SIMULATED HTTP on {args.host}:{server.server_port}, WebSocket on "
                   f"{args.host}:{args.ws_port}/live", flush=True)
             if cloud and dispatch_audit:

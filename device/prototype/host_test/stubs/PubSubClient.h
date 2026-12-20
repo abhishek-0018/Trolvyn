@@ -8,6 +8,7 @@ class PubSubClient {
   void setServer(const char *, int) {}
   void setCallback(Callback cb) { cb_ = cb; }
   bool setBufferSize(uint16_t n) { buf_ = n; return true; }
+  void setKeepAlive(uint16_t s) { host::keepAlive = s; }
   bool connect(const char *) {
     host::espStallUntil = host::now + host::handshakeMs;  // A TLS handshake blocks the ESP loop.
     ++host::connects;

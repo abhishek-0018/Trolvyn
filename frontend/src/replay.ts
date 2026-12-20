@@ -18,10 +18,12 @@ type TaskStatus = {
 };
 export type Task = TaskStatus & {
   case_id?: string; updated_at: string; recorded_at?: string; alerts: number; latest_alert?: string;
+  status_detail?: string; timeline?: string[];
 };
 export type RecordedAlert = {
   seq: number; traceId?: string; taskId: string; code: string; at?: string;
   acknowledgedAt?: string; acknowledgedBy?: string; resolvedAt?: string;
+  physical?: boolean; distanceMm?: number;
 };
 export type Route = {
   steps: { leg: string; dist_mm: string; turn_deg: string }[];

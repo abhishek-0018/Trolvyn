@@ -9,7 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "infra/.build"
 LAMBDA_FILES = (
-    "backend/dynamo.py", "backend/iot_handler.py", "backend/replay.py", "scripts/validate_csv.py",
+    "backend/dynamo.py", "backend/iot_handler.py", "backend/replay.py", "backend/physical_demo.py",
+    "scripts/validate_csv.py",
 )
 EC2_FILES = (
     "frontend/dist", "backend/live.py", "backend/http_server.py", "backend/dashboard_auth.py",
