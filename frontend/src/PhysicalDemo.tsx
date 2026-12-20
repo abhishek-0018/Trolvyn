@@ -42,12 +42,14 @@ export function useHardwareFleet() {
 
 export function fleetRecords(data?: Status) {
   const runs = [...(data?.task ? [data.task] : []), ...(data?.history ?? [])];
-  const assigned = runs.filter(run => !['PREPARING', 'READY_TO_START'].includes(run.event));
+  const assigned = runs.filter(run => !['PREPARING', 'READY_TO_START'].includes(run.event)
+    || run.alerts?.some(alert => alert.code === 'TUG_READY_TIMEOUT'));
   const tasks: Task[] = assigned.map(run => {
     const labels: Record<string, string> = {
       '': 'PLANNED', TASK_ACCEPTED: 'ACKNOWLEDGED', TO_PICKUP: 'TO_PICKUP',
       AT_COLLECTION: 'LOADING', TO_STAND: 'TO_STAND', AT_STAND: 'UNLOADING',
-      COMPLETE: 'DONE', CANCELED: 'CANCELED', ENCODER_FAULT: 'FAULT',
+      COMPLETE: 'DONE', CANCELED: 'CANCELED', ENCODER_FAULT: 'FAULT', PREPARING: 'BLOCKED',
+      READY_TO_START: 'BLOCKED',
     };
     const phase = run.event === 'READY' ? run.outcome ?? 'COMPLETE' : run.event;
     return {

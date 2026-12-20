@@ -90,6 +90,10 @@ void onCommand(char *, byte *payload, unsigned int length) {
   const char *id=doc["task_id"] | "";
   const char *seq=doc["command_id"] | "";
   if (!safeId(id,19)) return;
+  if (!strcmp(verb,"PROBE")) {
+    Serial.print("MQTT PROBE received: ");
+    Serial.println(id);
+  }
   unsigned long expires=doc["expires_at"] | 0UL;
   if (expires && (unsigned long)time(nullptr)>expires) return;
   char line[64];

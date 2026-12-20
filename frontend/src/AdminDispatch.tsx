@@ -75,7 +75,7 @@ function ResetReplay({ onReset }: { onReset: () => void }) {
       onClose={() => dialog.current?.querySelector('form')?.reset()}>
       <form onSubmit={reset}>
         <h2 id="reset-title">Clear demo data?</h2>
-        <p>This deletes all demo records, including Dispatch Audit history, from DynamoDB. Stop the sender before resetting.</p>
+        <p>This clears simulation records, T04 task history, and Dispatch Audit. Stop the sender and return T04 to the start before resetting.</p>
         <label>Replay API token<input name="token" type="password" required autoComplete="off" /></label>
         {error && <p role="alert">{error}</p>}
         <footer>

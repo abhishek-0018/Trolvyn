@@ -468,6 +468,14 @@ static void secondTaskAfterDone() {
   info("Events published: " + names());
 }
 
+static void probeLog() {
+  boot();
+  send(verbJson("PROBE", "BENCH001"));
+  runUntil([] { return has("READY_TO_START"); }, 1500);
+  check(contains(host::espLog, "MQTT PROBE received: BENCH001"), "ESP serial log identifies the received probe");
+  check(has("READY_TO_START") && motorsOff(), "The probe checks readiness without starting the motors");
+}
+
 static void cancelTask() {
   boot();
   send(startJson());
@@ -615,6 +623,7 @@ static const std::vector<Scenario> scenarios = {
     {"operator_stop_resume", "Operator STOP and RESUME", operatorStopResume},
     {"second_task_after_done", "RESET after the first task, then a second task", secondTaskAfterDone},
     {"cancel_task", "Cancel during loading and refuse to resume", cancelTask},
+    {"probe_log", "Log the MQTT probe and return readiness with motors off", probeLog},
     {"obstacle_during_loading", "Object near the sensor during the 10 s loading pause", obstacleDuringLoading},
     {"obstacle_at_departure", "Object in the way when the loading pause ends", obstacleAtDeparture},
     {"stop_during_loading", "Operator STOP and RESUME during the loading pause", stopDuringLoading},

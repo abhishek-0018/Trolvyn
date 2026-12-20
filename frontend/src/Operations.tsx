@@ -7,6 +7,14 @@ const istTime = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', tim
 const terminal = new Set(['DONE', 'CANCELED', 'RETURNING', 'FAULT']);
 
 const alertDetails: Record<string, { title: string; cause: string; impact: string }> = {
+  TUG_READY_TIMEOUT: {
+    title: 'Tug readiness timeout', cause: 'T04 did not reply to its readiness check within 12 seconds.',
+    impact: 'The task was not started. Check the ESP8266 connection and its serial link to the Nano.',
+  },
+  TUG_ACK_TIMEOUT: {
+    title: 'Tug acknowledgment timeout', cause: 'T04 did not acknowledge the assignment within 10 seconds.',
+    impact: 'The task is still awaiting confirmation. Check the tug connection before sending another command.',
+  },
   ULD_MISMATCH: {
     title: 'Wrong ULD scanned', cause: 'The RFID tag at the pickup slot differs from the assigned ULD tag.',
     impact: 'The tug skips this slot and checks the next one. Pickup may take longer.',

@@ -51,6 +51,32 @@ class PhysicalDemoTests(unittest.TestCase):
         self.event("TASK_ACCEPTED", 1)
         self.assertEqual(self.run.snapshot()["task"]["event"], "TO_PICKUP")
 
+    def test_ack_timeout_is_recorded_once_and_resolves_on_late_acknowledgment(self):
+        deadline = self.run.task["ack_deadline"]
+        with patch("backend.physical_demo.time.time", return_value=deadline - 0.001):
+            self.assertNotIn("alerts", self.run.snapshot()["task"])
+        with patch("backend.physical_demo.time.time", return_value=deadline):
+            for _ in range(2):
+                alerts = self.run.snapshot()["task"]["alerts"]
+                self.assertEqual([item["code"] for item in alerts], ["TUG_ACK_TIMEOUT"])
+                self.assertNotIn("resolved_at", alerts[0])
+            self.event("TASK_ACCEPTED", 1)
+        self.assertIn("resolved_at", self.run.snapshot()["task"]["alerts"][0])
+
+    def test_readiness_timeout_is_distinct_and_resolves_on_probe_reply(self):
+        self.run.task.update(event="PREPARING", probe_deadline=112)
+        with patch("backend.physical_demo.time.time", return_value=111.999):
+            self.assertNotIn("alerts", self.run.snapshot()["task"])
+        with patch("backend.physical_demo.time.time", return_value=112):
+            for _ in range(2):
+                alerts = self.run.snapshot()["task"]["alerts"]
+                self.assertEqual([a["code"] for a in alerts], ["TUG_READY_TIMEOUT"])
+                self.assertNotIn("resolved_at", alerts[0])
+            self.event("READY_TO_START", 1)
+        task = self.run.snapshot()["task"]
+        self.assertEqual(task["event"], "READY_TO_START")
+        self.assertIn("resolved_at", task["alerts"][0])
+
     def test_cloud_launch_requires_fresh_readiness_and_persists_cancel(self):
         try:
             import boto3
@@ -78,12 +104,16 @@ class PhysicalDemoTests(unittest.TestCase):
             event("READY_TO_START", 1)
             web.launch(task)
             self.assertEqual(published[-1]["command"], "START_TASK")
+            with self.assertRaisesRegex(ValueError, "return it to the start"):
+                web.begin_reset()
             event("TASK_ACCEPTED", 2)
             event("TO_PICKUP", 3)
             event("OBSTACLE_STOP", 4)
             acknowledgment = web.acknowledge(task, 4, {"name": "Lab Operator"})
             self.assertEqual(acknowledgment["acknowledged_by"], "Lab Operator")
-            self.assertIsNone(web.update(lambda run: run.snapshot())["task"]["alerts"][0].get("resolved_at"))
+            saved_alert = web.update(lambda run: run.snapshot())["task"]["alerts"][0]
+            self.assertEqual(saved_alert["acknowledged_by"], "Lab Operator")
+            self.assertIsNone(saved_alert.get("resolved_at"))
             with self.assertRaisesRegex(ValueError, "no longer active"):
                 web.control("cancel", "LAB-old")
             web.control("cancel", task)
@@ -93,3 +123,19 @@ class PhysicalDemoTests(unittest.TestCase):
             state = web.update(lambda run: run.snapshot())
             self.assertEqual(state["task"]["event"], "CANCELED")
             self.assertFalse(state["task"]["cancel_pending"])
+            web.control("reset", task)
+            event("READY", 7)
+            web.update(lambda run: run.history.append({"id": "LAB-previous"}))
+            web.begin_reset()
+            state = web.update(lambda run: run.snapshot())
+            self.assertIsNone(state["task"])
+            self.assertEqual(state["history"], [])
+            with self.assertRaisesRegex(ValueError, "reset is in progress"):
+                web.prepare({})
+            web.finish_reset()
+            pending = web.prepare({"collection": "BHS01", "stand": "A1", "uld_id": "ULD01", "flight_id": "FL101"})
+            web.control("cancel", pending)
+            self.assertTrue(web.update(lambda run: run.snapshot())["task"]["cancel_pending"])
+            web.begin_reset()
+            self.assertIsNone(web.update(lambda run: run.snapshot())["task"])
+            web.finish_reset()

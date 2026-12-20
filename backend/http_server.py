@@ -432,7 +432,14 @@ def create_server(address, store, routes_csv, token=None, replay=None, *, cloud=
             from botocore.exceptions import BotoCoreError, ClientError
 
             try:
+                if physical_demo:
+                    physical_demo.begin_reset()
                 store.reset(clear_audit=dispatch_audit.clear if dispatch_audit else None)
+                if physical_demo:
+                    physical_demo.finish_reset()
+            except ValueError as error:
+                self.reply(409, error=str(error))
+                return
             except (BotoCoreError, ClientError, WriteConflict):
                 self.reply(503, error="Reset did not finish. Retry reset before starting a replay.")
                 return

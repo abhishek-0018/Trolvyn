@@ -28,6 +28,8 @@ PROGRESS = {"TASK_ACCEPTED": {""}, "TO_PICKUP": {"TASK_ACCEPTED"},
             "AT_STAND": {"TO_STAND"}}
 PAUSES = {"OBSTACLE_STOP", "SENSOR_STOP", "LINK_STOP", "OPERATOR_STOP"}
 TERMINAL = {"CANCELED", "ENCODER_FAULT", "COMPLETE", "READY"}
+ACK_TIMEOUT = "TUG_ACK_TIMEOUT"
+READY_TIMEOUT = "TUG_READY_TIMEOUT"
 ALERTS = {"OBSTACLE_STOP": "OBSTACLE", "ENCODER_FAULT": "ENCODER_L_FAULT",
           "SENSOR_STOP": "SENSOR_STOP", "LINK_STOP": "LINK_STOP"}
 
@@ -48,6 +50,7 @@ class HardwareRun:
         self.deferred = {}
         self.events = []
         self.history = []
+        self.resetting = False
 
     def record(self, label):
         self.events.append(label)
@@ -57,12 +60,45 @@ class HardwareRun:
 
     def snapshot(self):
         with self.lock:
+            self.check_ack_timeout()
+            self.check_readiness_timeout()
             if self.timed_unload is not None and time.time() >= self.timed_unload:
                 self.timed_unload = None
                 self.task["event"] = "COMPLETE"
                 self.record("Unloading complete (simulated) — task complete")
             task = {**self.task, "progress": self.progress, "timeline": self.events} if self.task else None
             return deepcopy({"online": self.online, "task": task, "events": self.events, "history": self.history})
+
+    def check_ack_timeout(self):
+        task = self.task
+        if not task or task["event"] != "" or self.progress or task["cancel_pending"]:
+            return
+        deadline = task.get("ack_deadline")
+        if deadline is None and task.get("updated_at"):
+            deadline = datetime.fromisoformat(task["updated_at"]).timestamp() + 10
+        if deadline is None or time.time() < deadline:
+            return
+        alerts = task.setdefault("alerts", [])
+        if not any(alert["code"] == ACK_TIMEOUT for alert in alerts):
+            alerts.append({"seq": -1, "code": ACK_TIMEOUT,
+                           "at": datetime.fromtimestamp(deadline, timezone.utc).isoformat()})
+            self.record("T04 did not acknowledge within 10 seconds")
+
+    def check_readiness_timeout(self):
+        task = self.task
+        if not task or task["event"] != "PREPARING" or task["cancel_pending"]:
+            return
+        deadline = task.get("probe_deadline")
+        if deadline is None and task.get("updated_at"):
+            deadline = datetime.fromisoformat(task["updated_at"]).timestamp() + 12
+        if deadline is None or time.time() < deadline or task.get("probe_rejected"):
+            return
+        alerts = task.setdefault("alerts", [])
+        if any(alert["code"] == READY_TIMEOUT for alert in alerts):
+            return
+        alerts.append({"seq": -2, "code": READY_TIMEOUT,
+                       "at": datetime.fromtimestamp(deadline, timezone.utc).isoformat()})
+        self.record("T04 did not confirm readiness within 12 seconds")
 
     def start(self, flight):
         with self.lock:
@@ -83,6 +119,7 @@ class HardwareRun:
             self.deferred.clear()
             self.events.clear()
             self.record("Task assigned — waiting for tug acknowledgment")
+            self.task["ack_deadline"] = time.time() + 10
             if not self.publish(cmd):
                 self.record("Send failed — tug acknowledgment unavailable")
                 self.task["cancel_pending"] = True
@@ -121,6 +158,8 @@ class HardwareRun:
             key = (seq, name)
             if key in self.seen:
                 return
+            self.check_ack_timeout()
+            self.check_readiness_timeout()
             state = self.task["event"]
             if name in PROGRESS and not self.task["cancel_pending"] and state not in TERMINAL:
                 if self.progress not in PROGRESS[name] or state in PAUSES:
@@ -130,6 +169,10 @@ class HardwareRun:
             self.seen.add(key)
             if name == "READY_TO_START" and state == "PREPARING" and not self.task["cancel_pending"]:
                 self.task.update(event=name, ready_until=time.time() + 12)
+                for task in [self.task, *self.history]:
+                    for alert in task.get("alerts", []):
+                        if alert["code"] == READY_TIMEOUT:
+                            alert.setdefault("resolved_at", timestamp())
                 self.record("Tug ready — waiting for assignment")
                 return
             if name == "CANCELED" and self.task["cancel_pending"]:
@@ -165,11 +208,17 @@ class HardwareRun:
             elif name in PAUSES or name == "ENCODER_FAULT":
                 self.timed_unload = None
             elif name.startswith("REJECTED_") and not self.progress:
+                if state == "PREPARING":
+                    self.task["probe_rejected"] = True
                 self.record("Start refused by tug — " + name.removeprefix("REJECTED_").lower())
                 return
             else:
                 return
             self.task["event"] = name
+            if name in {"TASK_ACCEPTED", "CANCELED"}:
+                for alert in self.task.get("alerts", []):
+                    if alert["code"] == ACK_TIMEOUT:
+                        alert.setdefault("resolved_at", timestamp())
             distance = data.get("front_mm")
             if name in ALERTS:
                 alerts = self.task.setdefault("alerts", [])
@@ -211,15 +260,16 @@ class CloudPhysicalDemo:
                 return True
 
             run = HardwareRun(queue)
-            for field in ("task", "timed_unload", "progress", "events", "deferred", "history"):
+            fields = ("task", "timed_unload", "progress", "events", "deferred", "history", "resetting")
+            for field in fields:
                 if field in saved:
-                    setattr(run, field, saved[field])
+                    setattr(run, field, deepcopy(saved[field]))
             run.seen = {tuple(entry) for entry in saved.get("seen", [])}
             run.online = True
             result = operation(run)
             if read_only:
                 return result
-            state = {name: getattr(run, name) for name in ("task", "timed_unload", "progress", "events", "deferred", "history")}
+            state = {name: getattr(run, name) for name in fields}
             state["seen"] = sorted(run.seen)
             if state == saved and not commands:
                 return result
@@ -243,16 +293,22 @@ class CloudPhysicalDemo:
 
     def prepare(self, flight):
         def apply(run):
+            if run.resetting:
+                raise ValueError("Demo reset is in progress.")
+            run.check_readiness_timeout()
             if run.task and (run.task["cancel_pending"] or
                              run.task["event"] not in {"READY", "PREPARING", "READY_TO_START"}):
                 raise ValueError("Finish the current task and reset the tug at the starting line first.")
             task_id = "LAB-" + uuid4().hex[:10]
-            if run.task and run.task["event"] == "READY":
-                run.history = [{**run.task, "progress": run.progress, "timeline": run.events}, *run.history[:7]]
+            if run.task and (run.task["event"] == "READY" or run.task.get("alerts")):
+                previous = {**run.task, "progress": run.progress, "timeline": run.events}
+                if previous["event"] != "READY":
+                    previous.update(event="CANCELED", status="Readiness check ended before assignment")
+                run.history = [previous, *run.history[:7]]
             run.task = {"id": task_id, "flight": flight["flight_id"], "uld": flight["uld_id"],
                         "collection": flight["collection"], "stand": flight["stand"],
                         "etd": flight.get("etd"),
-                        "event": "PREPARING", "cancel_pending": False}
+                        "event": "PREPARING", "cancel_pending": False, "probe_deadline": time.time() + 12}
             run.progress = ""
             run.seen.clear()
             run.deferred.clear()
@@ -270,11 +326,29 @@ class CloudPhysicalDemo:
                 raise ValueError("Wait for a fresh readiness response from the tug.")
             run.task["event"] = ""
             run.record("Task assigned — waiting for tug acknowledgment")
+            run.task["ack_deadline"] = time.time() + 10
             run.publish({"command": "START_TASK", "task_id": task_id, "command_id": task_id,
                          "collection": run.task["collection"], "stand": run.task["stand"],
                          "uld_id": run.task["uld"], "pickup_mm": 1000, "pause_ms": 10000,
                          "delivery_mm": 1000, "expires_at": int(time.time()) + 8})
         return self.update(apply)
+
+    def begin_reset(self):
+        def apply(run):
+            if run.task and run.task["event"] not in {"READY", "PREPARING", "READY_TO_START"}:
+                raise ValueError("Finish or cancel T04, return it to the start, and confirm it is ready before resetting demo data.")
+            run.resetting = True
+            run.task = None
+            run.progress = ""
+            run.timed_unload = None
+            run.history.clear()
+            run.events.clear()
+            run.seen.clear()
+            run.deferred.clear()
+        return self.update(apply)
+
+    def finish_reset(self):
+        return self.update(lambda run: setattr(run, "resetting", False))
 
     def control(self, action, task_id):
         def apply(run):

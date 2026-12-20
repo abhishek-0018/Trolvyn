@@ -7,7 +7,7 @@ import os
 import time
 from getpass import getpass
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -39,15 +39,30 @@ def main():
     def request(body=None):
         req = Request(url, json.dumps(body).encode() if body is not None else None,
                       {"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
-        try:
-            with opener.open(req, timeout=10) as response:
-                return json.load(response)
-        except HTTPError as error:
+        attempts = 3 if body is None else 1
+        for attempt in range(attempts):
             try:
-                reason = json.load(error).get("error")
-            except ValueError:
-                reason = None
-            raise SystemExit(reason or f"Hardware API returned HTTP {error.code}") from None
+                with opener.open(req, timeout=4 if body is None else 10) as response:
+                    return json.load(response)
+            except HTTPError as error:
+                with error:
+                    try:
+                        reason = json.load(error).get("error")
+                    except ValueError:
+                        reason = None
+                if error.code not in {429, 502, 503, 504} or attempt + 1 == attempts:
+                    raise SystemExit(reason or f"Hardware API returned HTTP {error.code}") from None
+            except (URLError, OSError) as error:
+                if body is not None:
+                    raise SystemExit(
+                        "The connection dropped during the " + body["action"] + " request. "
+                        "Check Tasks Overview before running the sender again. "
+                        "The request was not retried."
+                    ) from None
+                if attempt + 1 == attempts:
+                    raise SystemExit(f"Could not read T04 readiness after {attempts} attempts: {error}") from None
+            print("Readiness connection interrupted. Retrying the status check.", flush=True)
+            time.sleep(0.5 * (attempt + 1))
 
     task_id = request({"action": "prepare", "flight": flight})["task_id"]
     print("Waiting for the tug to confirm readiness. Keep the test route clear.", flush=True)
