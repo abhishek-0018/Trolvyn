@@ -5,6 +5,7 @@
 #define WL_DISCONNECTED 6
 struct ESP8266WiFiClass {
   void mode(int) {}
+  void setAutoReconnect(bool) {}
   void begin(const char *, const char *) {}
   int status() { return host::wifiUp ? WL_CONNECTED : WL_DISCONNECTED; }
 };

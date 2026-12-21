@@ -1,0 +1,28 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "iot:Connect",
+      "Resource": "arn:aws:iot:ap-south-1:368886161672:client/esp8266-lab01"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "iot:Subscribe",
+      "Resource": "arn:aws:iot:ap-south-1:368886161672:topicfilter/lab/esp8266-lab01/commands"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "iot:Receive",
+      "Resource": "arn:aws:iot:ap-south-1:368886161672:topic/lab/esp8266-lab01/commands"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "iot:Publish",
+      "Resource": [
+        "arn:aws:iot:ap-south-1:368886161672:topic/lab/esp8266-lab01/events",
+        "arn:aws:iot:ap-south-1:368886161672:topic/lab/esp8266-lab01/sensors"
+      ]
+    }
+  ]
+}

@@ -178,7 +178,9 @@ export function AdminDispatch() {
             <tbody>
               {rows.map(row => <tr key={row.trace_id}>
                 <th scope="row">{row.task_id}{row.flight_id && <small>{row.flight_id}</small>}</th>
-                <td className="audit-assigned">{row.assignment_source === 'queued' ? 'Waiting' : row.assigned_tug ?? row.rotation_tug ?? '—'}</td>
+                <td className="audit-assigned"><span className="audit-tug" data-waiting={row.assignment_source === 'queued'}>
+                  {row.assignment_source === 'queued' ? 'Waiting' : row.assigned_tug ?? row.rotation_tug ?? '—'}
+                </span></td>
                 <td>{assignmentSource(row)}{row.assignment_source === 'operator' && <small>{row.assigned_by ?? 'Name not recorded'}</small>}</td>
                 <td><span className="audit-comparison"
                   data-result={row.workload_balance?.reason ?? row.assignment_source}

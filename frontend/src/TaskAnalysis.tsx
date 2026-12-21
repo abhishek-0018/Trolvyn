@@ -141,7 +141,7 @@ export function TaskAnalysis({ tasks, alertHistory }: { tasks: Task[]; alertHist
             <div className="stand-column-group">
               {row.breakdown.map(group => <div key={group.id} className="stand-column" aria-label={`${group.label}: ${group.count}`}>
                 <div className={`outcome-bar ${group.id}`} style={{ height: `${76 * group.count / largestOutcome}px` }} />
-                <span aria-hidden="true">{group.count}</span>
+                <span aria-hidden="true" className="stand-column-count">{group.count}</span>
               </div>)}
             </div>
             <h3>{row.stand}</h3>
@@ -161,7 +161,7 @@ export function TaskAnalysis({ tasks, alertHistory }: { tasks: Task[]; alertHist
                   strokeDasharray={`${row.percent} ${100 - row.percent}`} strokeDashoffset={-row.offset}/>)}
               </g>
             </svg>
-            <strong>{totalStandAlerts}</strong>
+            <div className="alert-donut-total"><strong>{totalStandAlerts}</strong><span>total alerts</span></div>
           </div>
           <ul className="alert-donut-legend">
             {alertSlices.map(row => <li key={row.stand}>
@@ -178,7 +178,7 @@ export function TaskAnalysis({ tasks, alertHistory }: { tasks: Task[]; alertHist
         <summary><strong>Alert history</strong><span>{alerts.length}</span></summary>
         {!alerts.length && <p>No alerts in this range.</p>}
         <ul className="analysis-alerts">
-          {alerts.map(alert => <li key={alert.seq}>
+          {alerts.map(alert => <li key={`${alert.taskId}:${alert.seq}:${alert.traceId ?? ''}`}>
             <strong>{alert.code.replaceAll('_', ' ')}</strong>
             <span>{alert.taskId} · <time dateTime={alert.at}>{time(alert.at)} IST</time></span>
           </li>)}

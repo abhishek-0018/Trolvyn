@@ -3,6 +3,30 @@ import { BrandLogo } from './BrandLogo';
 
 type PasswordChallenge = { session: string; username: string };
 
+function AirsidePreview() {
+  return <aside className="sign-in-preview" aria-labelledby="airside-preview-title">
+    <div className="sign-in-preview-inner">
+      <header>
+        <h2 id="airside-preview-title">From baggage handling to aircraft stand</h2>
+        <p>Follow a tug carrying a unit load device across the apron.</p>
+      </header>
+      <div className="sign-in-apron" aria-hidden="true">
+        <div className="sign-in-aircraft" />
+        <div className="sign-in-cargo-bay" />
+        <div className="sign-in-route-line" />
+        <div className="sign-in-route-end sign-in-route-start" />
+        <div className="sign-in-route-end sign-in-route-destination" />
+        <div className="sign-in-uld sign-in-uld-pickup" />
+        <div className="sign-in-uld sign-in-uld-delivered" />
+        <div className="sign-in-tug">
+          <i className="sign-in-uld sign-in-uld-carried" />
+          <i className="sign-in-tug-body"><b /></i>
+        </div>
+      </div>
+    </div>
+  </aside>;
+}
+
 export function SignIn() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -85,7 +109,7 @@ export function SignIn() {
   }
 
   return <main className="sign-in-page">
-    <section aria-labelledby="sign-in-title">
+    <section className="sign-in-panel" aria-labelledby="sign-in-title">
       <BrandLogo />
       <h1 id="sign-in-title">{changing ? 'Set a new password' : 'Sign in to TROLVYN'}</h1>
       <form onSubmit={submit} className="sign-in-form">
@@ -109,6 +133,7 @@ export function SignIn() {
         }}>Back to sign in</button>}
       </form>
     </section>
+    <AirsidePreview />
   </main>;
 }
 
