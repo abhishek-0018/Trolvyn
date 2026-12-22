@@ -20,18 +20,22 @@ class NoRedirect(HTTPRedirectHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", default="https://dk3no3levtj8b.cloudfront.net")
-    parser.add_argument("--flights", type=Path, required=True)
+    parser.add_argument("--flights", type=Path, default=Path("data/hardware_flights.csv"))
+    parser.add_argument("--flight-id", help="Select one LABFL flight from the CSV; defaults to the first eligible row")
     args = parser.parse_args()
     site = urlsplit(args.site)
     if (site.scheme != "https" or not site.hostname or site.username or site.password
             or site.query or site.fragment or site.path not in {"", "/"}):
         parser.error("--site must be the HTTPS dashboard origin")
     with args.flights.open(newline="", encoding="utf-8-sig") as file:
-        flight = next((row for row in csv.DictReader(file) if
-                       (row["case_id"], row["operation"], row["collection"], row["stand"], row["uld_ready"])
-                       == ("NORMAL", "DEPARTURE", "BHS01", "A1", "true")), None)
+        flights = csv.DictReader(file)
+        flight = next((row for row in flights if
+                       row["flight_id"].startswith("LABFL")
+                       and (args.flight_id is None or row["flight_id"] == args.flight_id)
+                       and (row["case_id"], row["operation"], row["collection"], row["stand"], row["uld_ready"])
+                       == ("NORMAL", "DEPARTURE", "BHS03", "A2", "true")), None)
     if not flight:
-        parser.error("the CSV needs a ready NORMAL departure from BHS01 to A1")
+        parser.error("no matching LABFL flight for a ready NORMAL departure from BHS03 to A2")
     token = os.getenv("TROLVYN_REPLAY_TOKEN") or getpass("Paste the replay API token: ")
     opener = build_opener(NoRedirect())
     url = args.site.rstrip("/") + "/api/physical"

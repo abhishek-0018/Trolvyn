@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useEffect, type CSSProperties } from 'react';
+import { hardwareTugId, type FleetRun } from './PhysicalDemo';
 import { taskStatusLabel } from './TaskAnalysis';
 import { tugIds, type Route, type Task, type Telemetry } from './replay';
 
@@ -45,7 +46,7 @@ function Stand({ id, x, y, active, arrival }: { id: string; x: number; y: number
 }
 
 type Sample = { seq: number; row: Telemetry };
-type MapProps = { route?: Route; rows: Sample[]; task?: Task; tasks?: Task[]; selectedTaskId?: string;
+type MapProps = { hardware?: FleetRun; focusHardware?: boolean; route?: Route; rows: Sample[]; task?: Task; tasks?: Task[]; selectedTaskId?: string;
   outOfOperation?: Set<string> };
 type Motion = { points: Point[]; distance: number };
 
@@ -255,13 +256,26 @@ function useSeparateTugs(mapRef: React.RefObject<SVGSVGElement | null>) {
   }, [mapRef]);
 }
 
-export function RouteMap({ route, rows, task, tasks = [], selectedTaskId, outOfOperation }: MapProps) {
+function HardwareMarker({ run }: { run?: FleetRun }) {
+  const progress = run?.progress;
+  const atStand = progress === 'AT_STAND';
+  const atCollection = progress === 'AT_COLLECTION' || progress === 'TO_STAND';
+  const [x, y] = atStand ? [450, 178] : atCollection ? [315, 178] : [315, 280];
+  return <g data-fleet-lane={hardwareTugId}><g className="hardware-map-tug map-tug" data-tug={hardwareTugId}
+    data-label-width={run ? (run.flight.length + 6) * 7 : 28} aria-label={`Tug ${hardwareTugId}`} style={{ transform: `translate(${x}px, ${y}px)` }}>
+    <rect x="-14" y="-9" width="28" height="18" rx="5" fill="#116e83" stroke="white"/>
+    <path d="M-7 5v-10h10l4 5v5Z" fill="#a4e7ed"/>
+    <text className="map-label" textAnchor="middle" y="24">{hardwareTugId}{run && ` · ${run.flight}`}</text>
+  </g></g>;
+}
+
+export function RouteMap({ route, rows, task, tasks = [], selectedTaskId, outOfOperation, hardware, focusHardware }: MapProps) {
   const mapRef = useRef<SVGSVGElement>(null);
   useSeparateTugs(mapRef);
-  const focus = track(route, rows, task);
+  const focus = track(route, task ? rows.filter(({ row }) => row.task_id === task.task_id) : rows, task);
   const { state, tug, loading, unloading, carrying, delivered, position } = focus;
   const displayState = focus.missingReturn ? 'RETURNING' : state || task?.status;
-  const destination = task?.stand;
+  const destination = focusHardware ? hardware?.stand : task?.stand;
   const unit = tug?.tug_id || task?.tug_id || 'T01';
   const stateLabel = focus.returningAvailable ? state === 'RETURNING' ? 'Available · returning to tug stand' : 'Available after delivery'
     : displayState ? taskStatusLabel(displayState) : 'Awaiting telemetry';
@@ -278,14 +292,15 @@ export function RouteMap({ route, rows, task, tasks = [], selectedTaskId, outOfO
     return { id, taskId, movement: track(route, samples, assignment ?? (id === unit ? task : undefined),
       { ...home, x: home.x + (i - 1) * 36 }) };
   });
-  const blocked = state === 'BLOCKED';
+  const blocked = !focusHardware && state === 'BLOCKED';
   const obstacle = advance(position, Number(tug?.obstacle_mm ?? 0));
   return <section className="route-card" id="tug-route" aria-labelledby="route-title">
     <header className="route-header">
       <div><h2 id="route-title">Airside route</h2>
         <p className="route-activity" data-state={displayState} data-available={focus.returningAvailable}
           data-mismatch={wrongUld} aria-live="polite">
-          {unit} {activity}{task?.flight_id && ` · ${task.flight_id}`}
+          {focusHardware && hardware ? `${hardwareTugId} · ${hardware.status} · ${hardware.flight}` :
+            `${unit} ${activity}${task?.flight_id ? ` · ${task.flight_id}` : ''}`}
         </p>
       </div>
       <span className="route-view-mode" data-selected={Boolean(selectedTaskId)}>
@@ -328,7 +343,12 @@ export function RouteMap({ route, rows, task, tasks = [], selectedTaskId, outOfO
       <rect className="charger-pad" x="230" y="332" width="70" height="48" rx="9" />
       <text x="24" y="362" className="map-label">Charging station</text>
 
-      {vehicles.filter(({id}) => !outOfOperation?.has(id) && (!selectedTaskId || id === unit)).map(({id,movement,taskId}) =>
+      <path d="M315 280V178H470" className={focusHardware ? 'airside-route' : 'alternate-route'}
+        data-destination={focusHardware ? 'A2' : undefined}/>
+      <rect className="apron-zone baggage-zone" x="285" y="125" width="60" height="38" rx="8"/>
+      <text x="315" y="149" textAnchor="middle" className="map-label">BHS03</text>
+      <HardwareMarker run={hardware} />
+      {vehicles.filter(({id}) => !outOfOperation?.has(id)).map(({id,movement,taskId}) =>
         <TugVehicle key={id} id={id} movement={movement} taskId={taskId}/>)}
       {vehicles.filter(({id,movement}) => movement.delivered && (!selectedTaskId || id === unit)).map(({id,movement}) =>
         <Container key={id} x={movement.drop.x} y={movement.drop.y}/>)}
@@ -338,7 +358,8 @@ export function RouteMap({ route, rows, task, tasks = [], selectedTaskId, outOfO
     </svg>
     <footer className="route-legend">
       <span><i/> {task?.operation === 'ARRIVAL' ? `Route from ${destination} to baggage handling` : destination ? `Route to ${destination}` : 'Predefined routes'}</span>
-      <strong aria-live="polite">{wrongUld ? 'Wrong ULD · skipping platform' : loading ? 'Loading ULD'
+      <strong aria-live="polite">{focusHardware ? hardware?.progress === 'AT_STAND' ? 'At aircraft stand' : hardware?.progress === 'AT_COLLECTION' ? 'At collection area' : ''
+        : wrongUld ? 'Wrong ULD · skipping platform' : loading ? 'Loading ULD'
         : unloading ? 'Unloading ULD' : carrying ? 'ULD onboard' : delivered ? 'ULD delivered' : ''}</strong>
     </footer>
   </section>;

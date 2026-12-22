@@ -945,3 +945,8 @@ tbody tr:nth-child(even) { background: #fafcf9; }
 .audit-tug[data-waiting="true"] { color:var(--waiting-text); background:var(--waiting-bg); }
 .admin-dispatch .audit-comparison { line-height:1.35; }
 .admin-dispatch .member-panel { border-color:#d4e5ee; box-shadow:0 4px 16px #132b480c; }
+
+.hardware-map-tug { transition: transform 750ms ease-in-out; }
+@media (prefers-reduced-motion: reduce) {
+  .hardware-map-tug { transition: none; }
+}

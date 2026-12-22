@@ -1,5 +1,7 @@
 #include "host.h"
 #include <cassert>
+#include <stdlib.h>
+#define D1 5
 #define D2 4
 #define D7 13
 #define IRAM_ATTR
@@ -9,24 +11,39 @@ inline void noInterrupts() {}
 inline void interrupts() {}
 HostStream Serial(nullptr, nullptr, &host::espLog);
 #include "../LabEspTug/LabEspTug.ino"
+namespace nano {
+#include "../LabNanoMotor/LabNanoMotor.ino"
+}
+
+static void nanoFrame(const char *line) {
+  strcpy(nano::line, line);
+  nano::used = strlen(line);
+  nano::processLine();
+}
 
 static void command(const char *payload) {
   std::string input(payload);
   onCommand(const_cast<char *>(COMMANDS), reinterpret_cast<byte *>(input.data()), input.size());
 }
 
+static void finishLeg(long ticks) {
+  ticksL+=ticks; ticksR+=ticks;
+  drive();
+}
+
 int main() {
-  const char *start = R"({"command":"START_TASK","command_id":"test-1","task_id":"LAB-test","pickup_mm":1000,"delivery_mm":1000,"pause_ms":10000})";
+  const char *start = R"({"command":"START_TASK","command_id":"test-1","task_id":"LAB-test","collection":"BHS03","stand":"A2","pickup_mm":4000,"delivery_mm":4000,"pause_ms":10000})";
+  tofOk=true;
   command(start);
   assert(phase==Idle);
   command(R"({"command":"PROBE","task_id":"LAB-test"})");
-  assert(phase==Idle);
-  assert(host::espLog.find("MQTT PROBE received: LAB-test")!=std::string::npos);
   assert(host::espLog.find("READY_TO_START LAB-test")!=std::string::npos);
   command(start);
   assert(phase==Pickup);
-  assert(host::espLog.find("TASK_ACCEPTED LAB-test")!=std::string::npos);
-  ticksL=ticksR=TICKS_PER_LEG;
+  ticksL=4; ticksR=0;
+  drive();
+  assert(host::espToNano.sent.find("M,88,112")!=std::string::npos);
+  ticksL=ticksR=targetTicks(4000);
   drive();
   assert(phase==Loading);
   host::now+=9999;
@@ -35,18 +52,27 @@ int main() {
   ++host::now;
   drive();
   assert(phase==Delivery);
-  ticksL=ticksR=2*TICKS_PER_LEG;
-  drive();
-  assert(phase==Done);
+  finishLeg(targetTicks(4000));
+  assert(phase==Idle);
   assert(host::espLog.find("AT_STAND LAB-test")!=std::string::npos);
-  command(R"({"command":"RESET","task_id":"LAB-test"})");
+  assert(host::espLog.find("READY LAB-test")!=std::string::npos);
+  assert(host::espToNano.sent.rfind("M,0,0\n")==host::espToNano.sent.size()-6);
+  rangeAt=millis();
   command(R"({"command":"PROBE","task_id":"LAB-next"})");
-  command(R"({"command":"START_TASK","command_id":"test-2","task_id":"LAB-next","pickup_mm":1000,"delivery_mm":1000,"pause_ms":10000})");
-  drive();
+  command(R"({"command":"START_TASK","command_id":"test-2","task_id":"LAB-next","collection":"BHS03","stand":"A2","pickup_mm":4000,"delivery_mm":4000,"pause_ms":10000})");
   assert(phase==Pickup);
   command(R"({"command":"CANCEL","task_id":"LAB-next"})");
-  assert(phase==Canceled && host::espToNano.sent.find("M,0,0")!=std::string::npos);
-  command(R"({"command":"RESUME","task_id":"LAB-next"})");
   assert(phase==Canceled);
-  puts("Lab bridge probe, launch, two legs, pause, delivery and cancellation passed.");
+  nano::setup();
+  nanoFrame("M,0,0");
+  nanoFrame("M,70,70");
+  assert(host::pwm[nano::ENA]==70 && host::pwm[nano::ENB]==70);
+  assert(host::level[nano::IN1] && !host::level[nano::IN2]);
+  assert(host::level[nano::IN3] && !host::level[nano::IN4]);
+  nanoFrame("M,70,-70");
+  assert(host::level[nano::IN3] && !host::level[nano::IN4]);
+  host::now+=nano::LINK_TIMEOUT_MS;
+  nano::loop();
+  assert(!host::pwm[nano::ENA] && !host::pwm[nano::ENB]);
+  puts("Lab route, steering correction, pickup pause, delivery stop, next task and cancel passed.");
 }

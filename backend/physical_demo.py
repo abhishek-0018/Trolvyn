@@ -27,7 +27,7 @@ PROGRESS = {"TASK_ACCEPTED": {""}, "TO_PICKUP": {"TASK_ACCEPTED"},
             "AT_COLLECTION": {"TO_PICKUP"}, "TO_STAND": {"AT_COLLECTION"},
             "AT_STAND": {"TO_STAND"}}
 PAUSES = {"OBSTACLE_STOP", "SENSOR_STOP", "LINK_STOP", "OPERATOR_STOP"}
-TERMINAL = {"CANCELED", "ENCODER_FAULT", "COMPLETE", "READY"}
+TERMINAL = {"CANCELED", "ENCODER_FAULT", "START_REJECTED", "COMPLETE", "READY"}
 ACK_TIMEOUT = "TUG_ACK_TIMEOUT"
 READY_TIMEOUT = "TUG_READY_TIMEOUT"
 ALERTS = {"OBSTACLE_STOP": "OBSTACLE", "ENCODER_FAULT": "ENCODER_L_FAULT",
@@ -64,8 +64,9 @@ class HardwareRun:
             self.check_readiness_timeout()
             if self.timed_unload is not None and time.time() >= self.timed_unload:
                 self.timed_unload = None
-                self.task["event"] = "COMPLETE"
+                self.task["event"] = "READY" if self.task.get("home_confirmed") else "COMPLETE"
                 self.record("Unloading complete (simulated) — task complete")
+                self.task.update(outcome="COMPLETE", outcome_at=self.task["updated_at"])
             task = {**self.task, "progress": self.progress, "timeline": self.events} if self.task else None
             return deepcopy({"online": self.online, "task": task, "events": self.events, "history": self.history})
 
@@ -131,7 +132,7 @@ class HardwareRun:
                 raise ValueError("No task has been assigned.")
             state = self.task["event"]
             if command == "CANCEL":
-                if state in {"READY", "CANCELED", "COMPLETE"}:
+                if state in {"READY", "CANCELED", "START_REJECTED"} or (state == "COMPLETE" and not self.task.get("returning")):
                     raise ValueError("This task has already ended.")
                 self.task["cancel_pending"] = True
                 self.timed_unload = None
@@ -166,25 +167,37 @@ class HardwareRun:
                     if list(PROGRESS).index(name) > (list(PROGRESS).index(self.progress) if self.progress else -1):
                         self.deferred[name] = data
                     return
+            if (name == "READY" and self.task.get("fixed_route") and not self.task["cancel_pending"]
+                    and state not in TERMINAL and self.progress != "AT_STAND"):
+                self.deferred[name] = data
+                return
             self.seen.add(key)
             if name == "READY_TO_START" and state == "PREPARING" and not self.task["cancel_pending"]:
                 self.task.update(event=name, ready_until=time.time() + 12)
                 for task in [self.task, *self.history]:
                     for alert in task.get("alerts", []):
-                        if alert["code"] == READY_TIMEOUT:
+                        if alert["code"] in {READY_TIMEOUT, "TUG_NOT_READY", "TUG_BUSY"}:
                             alert.setdefault("resolved_at", timestamp())
                 self.record("Tug ready — waiting for assignment")
                 return
             if name == "CANCELED" and self.task["cancel_pending"]:
                 self.task["cancel_pending"] = False
+                self.task["returning"] = False
             elif name == "CANCEL_REJECTED" and self.task["cancel_pending"]:
                 self.record("Cancel not confirmed — use the physical motor cutoff")
                 return
             elif self.task["cancel_pending"]:
                 return
+            elif name == "READY" and state == "AT_STAND":
+                self.task["returning"] = False
+                self.task["home_confirmed"] = True
+                return
             elif name == "READY" and state in TERMINAL:
-                self.task["outcome"] = state
-                self.task["outcome_at"] = self.task.get("updated_at")
+                self.task.setdefault("outcome", state)
+                self.task.setdefault("outcome_at", self.task.get("updated_at"))
+                self.task["returning"] = False
+            elif state == "COMPLETE" and self.task.get("returning") and name in PAUSES | {"ENCODER_FAULT"}:
+                pass
             elif state in TERMINAL:
                 return
             elif name in PROGRESS:
@@ -194,22 +207,39 @@ class HardwareRun:
                 if name == "TO_STAND":
                     self.events.append("Loading complete (simulated)")
                 if name == "AT_STAND":
+                    self.task["delivered_at"] = timestamp()
+                    if self.task.get("fixed_route"):
+                        self.task.update(event="COMPLETE", outcome="COMPLETE", outcome_at=self.task["delivered_at"])
+                        self.record("Delivered")
+                        self.advance_deferred()
+                        return
                     self.timed_unload = time.time() + 3
             elif name == "RESUMED":
                 if state not in PAUSES:
                     return
-                self.task["event"] = self.progress
+                self.task["event"] = self.task.get("outcome") or self.progress
+                if self.progress == "AT_STAND" and not self.task.get("outcome"):
+                    self.timed_unload = time.time() + 3
                 for alert in self.task.get("alerts", []):
                     if alert["code"] != "ENCODER_L_FAULT" and not alert.get("resolved_at"):
                         alert["resolved_at"] = timestamp()
-                self.record("Resumed — " + PHASES.get(self.progress, "task underway"))
+                self.record("Unloading complete (simulated) — task complete" if self.task.get("outcome") == "COMPLETE"
+                            else "Resumed — " + PHASES.get(self.progress, "task underway"))
                 self.advance_deferred()
                 return
             elif name in PAUSES or name == "ENCODER_FAULT":
+                if self.progress == "AT_STAND":
+                    self.task.update(outcome="COMPLETE", outcome_at=self.task["updated_at"])
                 self.timed_unload = None
+                if name == "ENCODER_FAULT":
+                    self.task["returning"] = False
             elif name.startswith("REJECTED_") and not self.progress:
                 if state == "PREPARING":
                     self.task["probe_rejected"] = True
+                elif state == "":
+                    self.task["event"] = "START_REJECTED"
+                code = "TUG_BUSY" if name == "REJECTED_BUSY" else "TUG_NOT_READY"
+                self.task.setdefault("alerts", []).append({"seq": seq, "code": code, "at": timestamp()})
                 self.record("Start refused by tug — " + name.removeprefix("REJECTED_").lower())
                 return
             else:
@@ -217,7 +247,7 @@ class HardwareRun:
             self.task["event"] = name
             if name in {"TASK_ACCEPTED", "CANCELED"}:
                 for alert in self.task.get("alerts", []):
-                    if alert["code"] == ACK_TIMEOUT:
+                    if alert["code"] in {ACK_TIMEOUT, "TUG_NOT_READY", "TUG_BUSY"}:
                         alert.setdefault("resolved_at", timestamp())
             distance = data.get("front_mm")
             if name in ALERTS:
@@ -230,6 +260,8 @@ class HardwareRun:
             self.advance_deferred()
 
     def advance_deferred(self):
+        if self.progress == "AT_STAND" and "READY" in self.deferred:
+            self.receive(self.deferred.pop("READY"))
         for name, prerequisites in PROGRESS.items():
             if self.progress in prerequisites and name in self.deferred:
                 self.receive(self.deferred.pop(name))
@@ -296,18 +328,18 @@ class CloudPhysicalDemo:
             if run.resetting:
                 raise ValueError("Demo reset is in progress.")
             run.check_readiness_timeout()
-            if run.task and (run.task["cancel_pending"] or
-                             run.task["event"] not in {"READY", "PREPARING", "READY_TO_START"}):
+            if run.task and (run.task["cancel_pending"] or run.task.get("returning") or
+                             run.task["event"] not in {"READY", "PREPARING", "READY_TO_START", "CANCELED", "ENCODER_FAULT", "START_REJECTED", "COMPLETE"}):
                 raise ValueError("Finish the current task and reset the tug at the starting line first.")
             task_id = "LAB-" + uuid4().hex[:10]
-            if run.task and (run.task["event"] == "READY" or run.task.get("alerts")):
+            if run.task and (run.task["event"] in TERMINAL or run.task.get("alerts")):
                 previous = {**run.task, "progress": run.progress, "timeline": run.events}
-                if previous["event"] != "READY":
+                if previous["event"] not in TERMINAL:
                     previous.update(event="CANCELED", status="Readiness check ended before assignment")
                 run.history = [previous, *run.history[:7]]
             run.task = {"id": task_id, "flight": flight["flight_id"], "uld": flight["uld_id"],
                         "collection": flight["collection"], "stand": flight["stand"],
-                        "etd": flight.get("etd"),
+                        "etd": flight.get("etd"), "fixed_route": True,
                         "event": "PREPARING", "cancel_pending": False, "probe_deadline": time.time() + 12}
             run.progress = ""
             run.seen.clear()
@@ -329,14 +361,16 @@ class CloudPhysicalDemo:
             run.task["ack_deadline"] = time.time() + 10
             run.publish({"command": "START_TASK", "task_id": task_id, "command_id": task_id,
                          "collection": run.task["collection"], "stand": run.task["stand"],
-                         "uld_id": run.task["uld"], "pickup_mm": 1000, "pause_ms": 10000,
-                         "delivery_mm": 1000, "expires_at": int(time.time()) + 8})
+                         "uld_id": run.task["uld"], "pickup_mm": 4000, "pause_ms": 10000,
+                         "delivery_mm": 4000, "expires_at": int(time.time()) + 8})
         return self.update(apply)
 
     def begin_reset(self):
         def apply(run):
-            if run.task and run.task["event"] not in {"READY", "PREPARING", "READY_TO_START"}:
-                raise ValueError("Finish or cancel T04, return it to the start, and confirm it is ready before resetting demo data.")
+            if run.task and ((run.task["cancel_pending"] and run.task["event"] not in {"PREPARING", "READY_TO_START"})
+                             or run.task.get("returning") or
+                             run.task["event"] not in TERMINAL | {"PREPARING", "READY_TO_START"}):
+                raise ValueError("Stop T04 or wait for it to finish before resetting demo data.")
             run.resetting = True
             run.task = None
             run.progress = ""

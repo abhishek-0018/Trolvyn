@@ -16,7 +16,7 @@
 ## Test the standalone hardware when it arrives
 
 1. In Arduino IDE, verify `EspTug/EspTug.ino` for NodeMCU ESP8266 with ArduinoJson 7 and PubSubClient, and `NanoTug/NanoTug.ino` for the actual Nano board with the Pololu VL53L0X library. Keep real credentials in a private local copy outside Git.
-2. With motor power disconnected, connect NodeMCU D6 TX to Nano D0 RX and Nano D1 TX to NodeMCU D5 RX through suitable UART level shifting. Join grounds. The Nano uses D2/D3 for encoders, A4/A5 for the distance sensor, and D5–D10 for motor control. Follow the breakout voltage ratings. Disconnect D0/D1 during Nano upload.
+2. With motor power disconnected, connect NodeMCU D6 TX to Nano D0 RX and Nano D1 TX to NodeMCU D5 RX through suitable UART level shifting. Join grounds. The Nano uses D2/D3 for encoders, A4/A5 for the distance sensor, and D5â€“D10 for motor control. Follow the breakout voltage ratings. Disconnect D0/D1 during Nano upload.
 3. Confirm the existing ESP certificate permits subscribe and receive on `lab/esp8266-lab01/commands` and publish on `lab/esp8266-lab01/events` and `lab/esp8266-lab01/sensors`. Subscribe to the event and sensor topics in the AWS MQTT test client. With motor power off, confirm the sensor reading and turn each wheel by hand to check its encoder count.
 4. With at least 130 mm clear in front, publish this to the command topic with Retain off:
 
@@ -57,14 +57,14 @@ This uses a **separate local dashboard**, while the existing AWS dashboard keeps
 
 5. Open [the physical dashboard](http://127.0.0.1:8765). Confirm MQTT connects, clear the route, and turn on motor power only when ready. Click **Assign first flight task**. Watch the task assignment, acknowledgment, travel to collection, simulated loading, travel to the aircraft stand, and simulated unloading. The button uses a new task ID each time. The dashboard runs in memory and displays the latest run.
 6. To show obstacle detection, present a target on a separate low-speed run. The Nano stops below 100 mm and reports the measured distance. Clear the path to at least 130 mm and use **Resume after clearing the obstacle**.
-7. To abort, click **Cancel task**. A requested cancellation stays pending until the tug reports **Canceled — tug confirmed**. If anything is unsafe or confirmation is missing, use the physical motor cutoff immediately. A canceled task cannot be resumed. Manually return the tug to the start before using **Confirm tug is back at the starting line**.
+7. To abort, click **Cancel task**. A requested cancellation stays pending until the tug reports **Canceled â€” tug confirmed**. If anything is unsafe or confirmation is missing, use the physical motor cutoff immediately. A canceled task cannot be resumed. Manually return the tug to the start before using **Confirm tug is back at the starting line**.
 8. To switch to simulation, turn off the tug motor supply, stop the local physical dashboard, open the existing cloud dashboard and follow the simulation instructions at the top. The simulation needs the replay token, not the lab MQTT certificate.
 
 ## Hosted physical workflow
 
 Use this workflow after the physical demo stack update is deployed. The local dashboard above remains a bench option.
 
-On the lab PC, copy **remote_sender.py**, **hardware_sender.py**, **flights.csv**, and **tug.csv** into the same folder. Both senders only need Python and an internet connection. Enter the replay token at the hidden prompt when asked. The PC does not use a device certificate in this workflow.
+On the lab PC, copy **remote_sender.py**, **hardware_sender.py**, **flights.csv**, **tug.csv**, and **hardware_flights.csv** into the same folder. Both senders only need Python and an internet connection. Enter the replay token at the hidden prompt when asked. The PC does not use a device certificate in this workflow.
 
 **Simulation** uses the cloud Tasks Overview and Live Tracking pages. With the motor supply off, run:
 
@@ -75,7 +75,11 @@ python .\remote_sender.py --flight-url https://dk3no3levtj8b.cloudfront.net/api/
 **Hardware demo** uses the same Tasks Overview, Live Tracking, Alerts, and Task Analysis pages as the replay. The device appears as tug T04. Flash both current sketches, test their MQTT and serial exchange with motor power off, and set the tug on the starting line. The ESP8266 must use its own active IoT certificate with Connect for `esp8266-lab01`, Subscribe and Receive for `lab/esp8266-lab01/commands`, and Publish for `lab/esp8266-lab01/events` and `lab/esp8266-lab01/sensors`. Provision that policy separately if needed. Then clear the route, enable the motor supply when ready, and run:
 
 ```powershell
-python .\hardware_sender.py --flights .\flights.csv
+python .\hardware_sender.py --flights .\hardware_flights.csv
 ```
 
-The script checks readiness before assigning the first normal BHS01-to-A1 task to T04. Watch its timeline and controls in **Tasks Overview**, choose the task in **Live Tracking**, and review obstacle stops in **Alerts**. T04's map marker updates at confirmed route milestones. Loading and unloading are simulated. When you click **Cancel task**, await the tug confirmation and use the physical cutoff whenever an immediate stop is needed. Return the tug to the start before confirming reset. The raw sensor topic remains separate. Switching back to simulation requires stopping the hardware and starting the simulation sender. The simulation reset does not clear the hardware run.
+The hardware sender uses LABFL201 by default. Use `--flight-id LABFL202` or `--flight-id LABFL203` to run a different physical flight. The sender checks readiness before assigning BHS03 â†’ A2 to T04. The regular sender continues to use the original two CSVs. T04 appears on the same schematic as T01â€“T03. Its marker advances at confirmed route milestones. Loading and unloading are represented on the dashboard. T04 tasks and their alerts also appear in Dispatch Audit.
+
+The lab route is 400 cm to BHS03, a 10-second pause, then 400 cm to A2. T04 stops at A2 and reports delivery. Manually place it at the start before sending the next task. The dashboard requires no starting-position confirmation.
+
+After a cancel or fault, also reposition the tug before sending another task. Use the physical motor cutoff for an immediate stop. An admin can reset demo records after T04 finishes or stops. Reset sends no command to the tug.

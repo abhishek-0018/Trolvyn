@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Members } from './AccountAccess';
+import { fleetRecords, useHardwareFleet } from './PhysicalDemo';
 import { BrandLogo } from './BrandLogo';
 
 type AuditRecord = {
@@ -89,6 +90,8 @@ function ResetReplay({ onReset }: { onReset: () => void }) {
 
 export function AdminDispatch() {
   const showMembers = new URLSearchParams(window.location.search).get('view') === 'members';
+  const { data: hardware } = useHardwareFleet();
+  const fleet = fleetRecords(hardware);
   const [rows, setRows] = useState<AuditRecord[]>([]);
   const [next, setNext] = useState<string | undefined>();
   const [before, setBefore] = useState('');
@@ -202,9 +205,29 @@ export function AdminDispatch() {
       {!error && next && <button type="button" className="audit-more" disabled={loading} onClick={() => setBefore(next)}>
         Load older recommendations
       </button>}
+      <section className="data-section" aria-labelledby="physical-audit-title">
+        <header className="audit-section-header"><h2 id="physical-audit-title">T04 task and alert history</h2></header>
+        <div className="table-scroll" tabIndex={0}>
+          <table>
+            <thead><tr><th scope="col">Task</th><th scope="col">Route</th><th scope="col">Status</th><th scope="col">Alerts</th></tr></thead>
+            <tbody>{fleet.tasks.map(task => <tr key={task.task_id}>
+              <th scope="row"><a href={`/tracking?task=${encodeURIComponent(task.task_id)}`}>{task.task_id}</a><small>{task.flight_id}</small></th>
+              <td>{task.collection} → {task.stand}</td>
+              <td>{task.status_detail ?? task.status}</td>
+              <td><ul className="audit-acknowledgments">{fleet.alerts.filter(alert => alert.taskId === task.task_id).map(alert =>
+                <li key={alert.seq}>
+                  <strong>{alert.code.replaceAll('_', ' ')} · {alert.resolvedAt ? 'Resolved' : 'Active'}</strong>
+                  {alert.at && <small>{time.format(new Date(alert.at))} IST</small>}
+                  {alert.acknowledgedAt && <small>Acknowledged by {alert.acknowledgedBy} · {time.format(new Date(alert.acknowledgedAt))} IST</small>}
+                </li>)}</ul>{!task.alerts && '—'}</td>
+            </tr>)}
+            {!fleet.tasks.length && <tr><td colSpan={4} className="empty">No T04 tasks recorded.</td></tr>}</tbody>
+          </table>
+        </div>
+      </section>
       <section className="admin-demo-control" aria-labelledby="demo-data-heading">
         <div><h2 id="demo-data-heading">Demo data</h2>
-          <p>Clear the current replay and its Dispatch Audit history.</p></div>
+          <p>Clear both demo runs and their audit history.</p></div>
         <ResetReplay onReset={() => { setRows([]); setNext(undefined); setBefore(''); setRefresh(value => value + 1); }}/>
       </section>
       </>}

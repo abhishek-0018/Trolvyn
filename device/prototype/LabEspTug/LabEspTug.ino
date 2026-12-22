@@ -4,19 +4,35 @@
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include <time.h>
+#include <math.h>
+#include <Wire.h>
+#include <Adafruit_VL53L0X.h>
 #include "secrets.h"
 
-// Lab wiring: ESP D5/D6 wheel encoders, D2 RX / D7 TX to existing Nano.
-SoftwareSerial motor(D2,D7);
+// Lab wiring: ESP D5/D6 encoders, D7 serial TX to Nano RX, D2/D1 I2C.
+SoftwareSerial motor(-1,D7);
 BearSSL::WiFiClientSecure tls;
 PubSubClient mqtt(tls);
 const char DEVICE[]="esp8266-lab01";
 const char COMMANDS[]="lab/esp8266-lab01/commands";
 const char EVENTS[]="lab/esp8266-lab01/events";
 const char SENSORS[]="lab/esp8266-lab01/sensors";
-constexpr long TICKS_PER_LEG=98; // 6.5 cm wheel, 20 rising edges/rev; verify on floor.
+constexpr double PI_VALUE=3.141592653589793;
+constexpr double TICKS_PER_MM=20.0/(PI_VALUE*64.0);
+constexpr long OUTBOUND_MM=4000;
+constexpr unsigned long LOAD_MS=10000;
+long targetTicks(long distance) { return lround(distance*TICKS_PER_MM); }
 constexpr int PWM=100;
-enum Phase { Idle, Pickup, Loading, Delivery, Paused, Done, Canceled, Fault };
+
+// ---- obstacle settings ----
+constexpr int STOP_MM=300, RESUME_MM=350, SLOW_MM=600, SLOW_PWM=70;
+constexpr unsigned long AUTO_RESUME_MS=1000;     // path must stay clear this long before auto restart
+Adafruit_VL53L0X tof;
+bool tofOk=false, blocked=false, obstaclePaused=false;
+int frontMm=9999;
+unsigned long rangeAt=0, lastRange=0, clearSince=0;
+
+enum Phase { Idle, Pickup, Loading, Delivery, Paused, Canceled, Fault };
 Phase phase=Idle, interrupted=Idle;
 volatile unsigned long ticksL=0,ticksR=0,edgeL=0,edgeR=0;
 unsigned long startL,startR,prevL,prevR,progressL,progressR,loadAt,loadElapsed;
@@ -73,6 +89,7 @@ bool active() { return phase==Pickup || phase==Loading || phase==Delivery; }
 
 void pauseRun(const char *reason,int distance=-1) {
   if (!active()) return;
+  obstaclePaused = !strcmp(reason,"OBSTACLE_STOP");   // only obstacle stops restart automatically
   stopMotor();
   if (phase==Loading) loadElapsed=millis()-loadAt;
   interrupted=phase;
@@ -80,11 +97,36 @@ void pauseRun(const char *reason,int distance=-1) {
   report(reason,task,distance);
 }
 
-// Future obstacle support. Install and validate a front sensor before enabling:
-// void checkObstacle(int frontMm) {
-//   if (frontMm >= 0 && frontMm < 100) pauseRun("OBSTACLE_STOP", frontMm);
-// }
-// Also gate PROBE, START_TASK and RESUME on validated clearance when enabling it.
+void resumeRun() {
+  phase=interrupted;
+  if (phase==Loading) loadAt=millis()-loadElapsed;
+  readCounts(prevL,prevR); progressL=progressR=millis();
+  report("RESUMED",task);
+}
+
+// Automatic restart after an obstacle stop: path clear for AUTO_RESUME_MS, sensor OK, cloud link up.
+void autoResume() {
+  if (phase!=Paused || !obstaclePaused || blocked || !tofOk ||
+      WiFi.status()!=WL_CONNECTED || !mqtt.connected()) { clearSince=0; return; }
+  if (!clearSince) clearSince=millis();
+  if (millis()-clearSince>=AUTO_RESUME_MS) { obstaclePaused=false; clearSince=0; resumeRun(); }
+}
+
+// Distance sensor, read every 100 ms. Status 4 = nothing in range = clear.
+void readSensor() {
+  if (!tofOk || millis()-lastRange<100) return;
+  lastRange=millis();
+  VL53L0X_RangingMeasurementData_t m;
+  tof.rangingTest(&m,false);
+  if (m.RangeStatus!=0 && m.RangeStatus!=4) return;              // hardware fault: no update -> SENSOR_FAULT after 0.5 s
+  frontMm=(m.RangeStatus==4) ? 9999 : (int)m.RangeMilliMeter;
+  rangeAt=millis();
+  if (frontMm<STOP_MM) {
+    if (!blocked) { blocked=true; pauseRun("OBSTACLE_STOP",frontMm); }
+  } else if (frontMm>=RESUME_MM) {
+    blocked=false;
+  }
+}
 
 bool safeId(const char *id,size_t limit) {
   return *id && strlen(id)<=limit &&
@@ -101,16 +143,22 @@ void onCommand(char *topic,byte *bytes,unsigned int length) {
   if (!strcmp(verb,"PROBE")) Serial.printf("MQTT PROBE received: %s\n",id);
   if (expires && (unsigned long)time(nullptr)>expires) return;
   if (!strcmp(verb,"PROBE")) {
-    if (phase!=Idle) { report("REJECTED_BUSY",id); return; }
+    if (phase!=Idle && phase!=Canceled && phase!=Fault) { report("REJECTED_BUSY",id); return; }
+    if (!tofOk || millis()-rangeAt>500 || blocked) {
+      report("REJECTED_NOT_READY",id,frontMm); return;
+    }
+    phase=Idle;
     strcpy(probe,id);
     probeUntil=millis()+20000;
     report("READY_TO_START",id);
   } else if (!strcmp(verb,"START_TASK")) {
     const char *cmd=json["command_id"] | "";
     if (phase!=Idle || strcmp(id,probe) || (long)(probeUntil-millis())<=0 ||
-        !safeId(cmd,27) || !strcmp(cmd,lastStart) || (json["pickup_mm"] | 0)!=1000 ||
-        (json["delivery_mm"] | 0)!=1000 || (json["pause_ms"] | 0)!=10000) {
-      report("REJECTED_START",id); return;
+        !safeId(cmd,27) || !strcmp(cmd,lastStart) || (json["pickup_mm"] | 0)!=OUTBOUND_MM ||
+        (json["delivery_mm"] | 0)!=OUTBOUND_MM || (json["pause_ms"] | 0)!=LOAD_MS ||
+        !tofOk || millis()-rangeAt>500 || blocked ||
+        strcmp(json["collection"] | "", "BHS03") || strcmp(json["stand"] | "", "A2")) {
+      report("REJECTED_START",id,frontMm); return;
     }
     strcpy(task,id); strcpy(lastStart,cmd); probe[0]='\0';
     beginLeg(Pickup);
@@ -120,13 +168,9 @@ void onCommand(char *topic,byte *bytes,unsigned int length) {
     strcpy(task,id); probe[0]='\0';
     phase=Canceled; report("CANCELED",task);
   } else if (!strcmp(verb,"RESUME") && !strcmp(id,task) && phase==Paused) {
-    phase=interrupted;
-    if (phase==Loading) loadAt=millis()-loadElapsed;
-    readCounts(prevL,prevR); progressL=progressR=millis();
-    report("RESUMED",task);
-  } else if (!strcmp(verb,"RESET") && !strcmp(id,task) &&
-             (phase==Done || phase==Canceled || phase==Fault)) {
-    stopMotor(); phase=Idle; report("READY",task); task[0]='\0';
+    if (blocked || !tofOk || millis()-rangeAt>500) { Serial.println("RESUME ignored: path not clear or sensor not ready"); return; }
+    obstaclePaused=false; clearSince=0;
+    resumeRun();
   }
 }
 
@@ -134,27 +178,35 @@ void drive() {
   const unsigned long now=millis();
   if (phase==Loading) {
     stopMotor();
-    if (now-loadAt>=10000) { beginLeg(Delivery); report("TO_STAND",task); }
+    if (now-loadAt>=LOAD_MS) { beginLeg(Delivery); report("TO_STAND",task); }
     return;
   }
-  if (phase!=Pickup && phase!=Delivery) { stopMotor(); return; }
+  if (!active()) { stopMotor(); return; }
+  const long target=targetTicks(OUTBOUND_MM);
   unsigned long l,r;
   readCounts(l,r);
   long a=l-startL,b=r-startR;
-  if (a>=TICKS_PER_LEG && b>=TICKS_PER_LEG) {
+  if (a>=target && b>=target) {
     stopMotor();
     if (phase==Pickup) { phase=Loading; loadAt=now; report("AT_COLLECTION",task); }
-    else { phase=Done; report("AT_STAND",task); }
+    else {
+      phase=Idle;
+      report("AT_STAND",task);
+      report("READY",task);
+      task[0]='\0';
+    }
     return;
   }
-  if (l!=prevL || a>=TICKS_PER_LEG) { prevL=l; progressL=now; }
-  if (r!=prevR || b>=TICKS_PER_LEG) { prevR=r; progressR=now; }
+  if (l!=prevL || a>=target) { prevL=l; progressL=now; }
+  if (r!=prevR || b>=target) { prevR=r; progressR=now; }
   if (now-progressL>1200 || now-progressR>1200) {
     stopMotor(); phase=Fault; report("ENCODER_FAULT",task); return;
   }
-  int correction=constrain((int)((a-b)*3),-35,35);
-  motor.printf("M,%d,%d\n",a>=TICKS_PER_LEG ? 0 : PWM-correction,
-              b>=TICKS_PER_LEG ? 0 : PWM+correction);
+  int base=(frontMm<SLOW_MM) ? SLOW_PWM : PWM;     // slow down near an obstacle
+  int correction=constrain((int)((a-b)*3),-30,30);
+  const int left=a>=target ? 0 : base-correction;
+  const int right=b>=target ? 0 : base+correction;
+  motor.printf("M,%d,%d\n",left,right);
 }
 
 void setup() {
@@ -164,6 +216,9 @@ void setup() {
   pinMode(D5,INPUT); pinMode(D6,INPUT);
   attachInterrupt(digitalPinToInterrupt(D5),leftEdge,RISING);
   attachInterrupt(digitalPinToInterrupt(D6),rightEdge,RISING);
+  Wire.begin(D2,D1);                       // SDA, SCL
+  tofOk=tof.begin();
+  Serial.println(tofOk ? "VL53L0X OK" : "VL53L0X NOT FOUND - missions will be rejected");
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID,WIFI_PASS);
@@ -178,6 +233,9 @@ void setup() {
 }
 
 void loop() {
+  readSensor();
+  autoResume();
+  if (active() && (!tofOk || millis()-rangeAt>500)) pauseRun("SENSOR_STOP");
   if (WiFi.status()!=WL_CONNECTED || !mqtt.connected()) pauseRun("LINK_STOP");
   if (WiFi.status()==WL_CONNECTED && time(nullptr)>1700000000) {
     if (!mqtt.connected() && millis()-lastConnect>=3000) {
@@ -198,9 +256,9 @@ void loop() {
     lastTelemetry=millis();
     unsigned long l,r;
     readCounts(l,r);
-    char payload[155];
-    snprintf(payload,sizeof(payload),"{\"device_id\":\"%s\",\"left_ticks\":%lu,\"right_ticks\":%lu,\"state\":\"%s\"}",
-             DEVICE,l,r,phase==Idle ? "IDLE" : active() ? "ACTIVE" : "STOPPED");
+    char payload[175];
+    snprintf(payload,sizeof(payload),"{\"device_id\":\"%s\",\"left_ticks\":%lu,\"right_ticks\":%lu,\"front_mm\":%d,\"state\":\"%s\"}",
+             DEVICE,l,r,frontMm,phase==Idle ? "IDLE" : active() ? "ACTIVE" : "STOPPED");
     mqtt.publish(SENSORS,payload,false);
   }
 }

@@ -11,6 +11,14 @@ const alertDetails: Record<string, { title: string; cause: string; impact: strin
     title: 'Tug readiness timeout', cause: 'T04 did not reply to its readiness check within 12 seconds.',
     impact: 'The task was not started. Check the ESP8266 connection and its serial link to the Nano.',
   },
+  TUG_BUSY: {
+    title: 'T04 is busy', cause: 'The tug rejected the readiness check while a run was active.',
+    impact: 'The new task did not start. Wait for the current run to finish.',
+  },
+  TUG_NOT_READY: {
+    title: 'T04 refused to start', cause: 'The tug rejected its readiness or start command.',
+    impact: 'Check the sensor, clear the route, and verify the firmware calibration before retrying.',
+  },
   TUG_ACK_TIMEOUT: {
     title: 'Tug acknowledgment timeout', cause: 'T04 did not acknowledge the assignment within 10 seconds.',
     impact: 'The task is still awaiting confirmation. Check the tug connection before sending another command.',

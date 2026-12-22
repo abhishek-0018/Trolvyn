@@ -7,7 +7,7 @@ const stopped = ['OBSTACLE_STOP', 'SENSOR_STOP', 'LINK_STOP', 'OPERATOR_STOP'];
 export type FleetRun = {
   id: string; flight: string; uld: string; collection: string; stand: string;
   event: string; status: string; progress?: string; outcome?: string; etd?: string;
-  updated_at?: string; outcome_at?: string; cancel_pending: boolean; timeline?: string[];
+  returning?: boolean; delivered_at?: string; updated_at?: string; outcome_at?: string; cancel_pending: boolean; timeline?: string[];
   alerts?: { seq: number; code: string; at: string; distance_mm?: number | null; resolved_at?: string;
     acknowledged_at?: string; acknowledged_by?: string }[];
 };
@@ -40,18 +40,41 @@ export function useHardwareFleet() {
   return { data, disconnected };
 }
 
+export function taskDeliveryReached(run: FleetRun) {
+  return run.progress === 'AT_STAND' || run.outcome === 'COMPLETE' || run.event === 'COMPLETE';
+}
+
+function taskOnly(run: FleetRun): FleetRun {
+  if (!taskDeliveryReached(run)) return run;
+  const cutoff = run.delivered_at ?? run.outcome_at;
+  const timeline = run.timeline ?? [];
+  const arrival = timeline.indexOf('Unloading (simulated)');
+  const unloading = run.event === 'AT_STAND';
+  return {
+    ...run,
+    event: unloading ? 'AT_STAND' : 'COMPLETE',
+    status: unloading ? 'Unloading' : 'Delivered',
+    updated_at: cutoff,
+    timeline: [
+      ...(arrival >= 0 ? timeline.slice(0, arrival + 1) : []),
+      ...(!unloading ? ['Delivered'] : []),
+    ],
+    alerts: run.alerts?.filter(alert => cutoff ? alert.at <= cutoff : unloading),
+  };
+}
+
 export function fleetRecords(data?: Status) {
-  const runs = [...(data?.task ? [data.task] : []), ...(data?.history ?? [])];
+  const runs = [...(data?.task ? [data.task] : []), ...(data?.history ?? [])].map(taskOnly);
   const assigned = runs.filter(run => !['PREPARING', 'READY_TO_START'].includes(run.event)
-    || run.alerts?.some(alert => alert.code === 'TUG_READY_TIMEOUT'));
+    || Boolean(run.alerts?.length));
   const tasks: Task[] = assigned.map(run => {
     const labels: Record<string, string> = {
       '': 'PLANNED', TASK_ACCEPTED: 'ACKNOWLEDGED', TO_PICKUP: 'TO_PICKUP',
       AT_COLLECTION: 'LOADING', TO_STAND: 'TO_STAND', AT_STAND: 'UNLOADING',
       COMPLETE: 'DONE', CANCELED: 'CANCELED', ENCODER_FAULT: 'FAULT', PREPARING: 'BLOCKED',
-      READY_TO_START: 'BLOCKED',
+      READY_TO_START: 'BLOCKED', START_REJECTED: 'FAULT',
     };
-    const phase = run.event === 'READY' ? run.outcome ?? 'COMPLETE' : run.event;
+    const phase = run.outcome === 'COMPLETE' || run.event === 'READY' ? run.outcome ?? 'COMPLETE' : run.event;
     return {
       task_id: run.id, flight_id: run.flight, uld_id: run.uld, stand: run.stand, collection: run.collection,
       operation: 'DEPARTURE', tug_id: hardwareTugId, etd: run.etd,
@@ -89,46 +112,18 @@ export function TugControls({ run, disconnected }: { run: FleetRun; disconnected
     }
   }
 
+  if (taskDeliveryReached(run)) return null;
   const phase = run.event;
   return <>
     {disconnected && <p role="alert">Tug updates unavailable. Use the motor cutoff if the tug needs to stop.</p>}
     <div className="inline-actions">
-      {!['CANCELED', 'COMPLETE', 'READY'].includes(phase) &&
+      {(!['CANCELED', 'COMPLETE', 'READY', 'START_REJECTED'].includes(phase) || run.returning) &&
         <button className="secondary-action" disabled={busy} onClick={() => void control('cancel')}>
           {run.cancel_pending ? 'Retry cancel' : 'Cancel task'}
         </button>}
       {stopped.includes(phase) && !run.cancel_pending &&
         <button className="primary-action" disabled={busy} onClick={() => void control('resume')}>Resume</button>}
-      {['CANCELED', 'COMPLETE', 'ENCODER_FAULT'].includes(phase) && !run.cancel_pending &&
-        <button className="secondary-action" disabled={busy} onClick={() => void control('reset')}>
-          Confirm tug is back at the start
-        </button>}
     </div>
     {error && <p role="alert">{error}</p>}
   </>;
-}
-
-export function FleetRoute({ run }: { run: FleetRun }) {
-  const positions: Record<string, number> = { AT_COLLECTION: 300, TO_STAND: 300, AT_STAND: 515 };
-  const x = run.event === 'READY' ? 85 : positions[run.progress ?? ''] ?? 85;
-  const blocked = stopped.includes(run.event);
-  return <section className="route-card" aria-labelledby="fleet-route-title">
-    <header className="route-header"><div><h2 id="fleet-route-title">Airside route</h2>
-      <p className="route-activity" data-state={blocked ? 'BLOCKED' : undefined}>{hardwareTugId} · {run.status}</p>
-    </div><span className="route-view-mode" data-selected="true">{run.id} · {run.flight}</span></header>
-    <svg className="airside-map" viewBox="0 0 600 245" role="img" aria-label={'Last confirmed position of ' + hardwareTugId}>
-      <rect width="600" height="245" className="apron-surface"/>
-      <path className="airside-route" data-destination={run.stand} d="M85 125H515"/>
-      {[[85, 'Tug stand'], [300, run.collection], [515, run.stand]].map(([point, label]) =>
-        <g key={point} className="aircraft-stand" data-active={point === 515} transform={`translate(${point} 65)`}>
-          <rect className="stand-pad" x="-48" width="96" height="36" rx="7"/>
-          <text className="map-label" textAnchor="middle" y="23">{label}</text>
-        </g>)}
-      <g transform={`translate(${x} 126)`}>
-        <rect x="-14" y="-10" width="28" height="20" rx="5" fill={blocked ? '#a01829' : '#184c94'} stroke="white"/>
-        <text className="map-label" textAnchor="middle" y="32">{hardwareTugId} · {run.id}</text>
-      </g>
-    </svg>
-    <footer className="route-legend">Last confirmed position · updates at route milestones</footer>
-  </section>;
 }

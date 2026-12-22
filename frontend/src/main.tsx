@@ -123,6 +123,7 @@ function Dashboard() {
   const page = pages.find(([url]) => url === path) ?? pages[0];
   const { data: hardware, disconnected } = useHardwareFleet();
   const fleet = useMemo(() => fleetRecords(hardware), [hardware]);
+  const displayedRun = fleet.runs.find(run => run.id === hardware?.task?.id);
   const tasks = useMemo(() => [...readTasks(traces), ...fleet.tasks], [traces, fleet]);
   const alertHistory = useMemo(() => [...readAlertHistory(traces), ...fleet.alerts]
     .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '')), [traces, fleet]);
@@ -133,10 +134,10 @@ function Dashboard() {
   const rows = selected ? samples.filter(({ row }) => row.task_id === selected.task_id) : samples;
   const task = selected ?? tasks.find(task => task.task_id === rows[0]?.row.task_id);
   const focusedRun = selected ? fleet.runs.find(run => run.id === selected.task_id)
-    : hardware?.task && !['READY', 'PREPARING', 'READY_TO_START'].includes(hardware.task.event)
-      && (!rows.length || Date.parse(hardware.task.updated_at ?? '') >=
+    : displayedRun && !['READY', 'PREPARING', 'READY_TO_START'].includes(displayedRun.event)
+      && (!rows.length || Date.parse(displayedRun.updated_at ?? '') >=
         Date.parse(rows[0].row.received_at ?? String(rows[0].row.ts)))
-      ? hardware.task : undefined;
+      ? displayedRun : undefined;
   const lastSampleReceipt = samples.flatMap(({ row }) => row.received_at && Number.isFinite(Date.parse(row.received_at))
     ? [row.received_at] : []).reduce<string | undefined>((latest, value) =>
       !latest || Date.parse(value) > Date.parse(latest) ? value : latest, undefined);
@@ -179,11 +180,11 @@ function Dashboard() {
           </label>
         </header>
         <div className="airside">
-          {focusedRun ? <FleetRoute run={focusedRun} /> :
-            <RouteMap key={stream_id} route={route} rows={rows} task={task} tasks={tasks}
-              selectedTaskId={selected?.task_id} outOfOperation={outOfOperation} />}
+          <RouteMap key={stream_id} route={route} rows={samples} task={task} tasks={tasks}
+            selectedTaskId={selected?.task_id} outOfOperation={outOfOperation}
+            hardware={focusedRun ?? displayedRun} focusHardware={Boolean(focusedRun)} />
           <div className="route-sidebar">
-            <TugStatus samples={samples} tasks={tasks} outOfOperation={outOfOperation} run={hardware?.task} />
+            <TugStatus samples={samples} tasks={tasks} outOfOperation={outOfOperation} run={displayedRun} />
             {focusedRun && hardware?.task?.id === focusedRun.id &&
               <TugControls key={focusedRun.id} run={focusedRun} disconnected={disconnected} />}
             <section className="task-card">
@@ -201,4 +202,4 @@ const entry = window.location.pathname.replace(/\/$/, '');
 createRoot(document.getElementById('root')!).render(
   entry === '/signin' ? <SignIn /> : entry === '/admin' ? <AdminDispatch /> : <Dashboard />
 );
-import { FleetRoute, fleetRecords, hardwareTugId, TugControls, useHardwareFleet, type FleetRun } from './PhysicalDemo';
+import { fleetRecords, hardwareTugId, TugControls, useHardwareFleet, type FleetRun } from './PhysicalDemo';

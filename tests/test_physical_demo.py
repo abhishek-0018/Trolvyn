@@ -31,6 +31,30 @@ class PhysicalDemoTests(unittest.TestCase):
             self.assertEqual(self.run.snapshot()["task"]["event"], "COMPLETE")
         self.assertIn("Loading complete (simulated)", self.run.snapshot()["events"])
 
+    def test_delivery_completes_without_return_or_home_confirmation(self):
+        self.run.task["fixed_route"] = True
+        for seq, event in enumerate(("TASK_ACCEPTED", "TO_PICKUP", "AT_COLLECTION", "TO_STAND", "AT_STAND")):
+            self.event(event, seq)
+        task = self.run.snapshot()["task"]
+        self.assertEqual(task["event"], "COMPLETE")
+        self.assertEqual(task["outcome"], "COMPLETE")
+        self.assertFalse(task.get("returning"))
+        self.event("READY", 5)
+        self.assertEqual(self.run.snapshot()["task"]["event"], "READY")
+
+    def test_reset_after_cancel_does_not_require_a_home_confirmation(self):
+        web = CloudPhysicalDemo(None, "unused")
+        with patch.object(web, "update", side_effect=lambda operation: operation(self.run)):
+            self.run.task["returning"] = True
+            with self.assertRaisesRegex(ValueError, "Stop T04 or wait"):
+                web.begin_reset()
+            self.run.action("CANCEL")
+            self.event("CANCELED", 1)
+            commands_before_reset = self.published.copy()
+            web.begin_reset()
+            self.assertIsNone(self.run.task)
+            self.assertEqual(self.published, commands_before_reset)
+
     def test_cancel_waits_for_device_and_ignores_late_progress(self):
         self.event("TASK_ACCEPTED", 1)
         self.run.action("CANCEL")
@@ -104,7 +128,9 @@ class PhysicalDemoTests(unittest.TestCase):
             event("READY_TO_START", 1)
             web.launch(task)
             self.assertEqual(published[-1]["command"], "START_TASK")
-            with self.assertRaisesRegex(ValueError, "return it to the start"):
+            self.assertEqual(published[-1]["pickup_mm"], 4000)
+            self.assertEqual(published[-1]["delivery_mm"], 4000)
+            with self.assertRaisesRegex(ValueError, "Stop T04 or wait"):
                 web.begin_reset()
             event("TASK_ACCEPTED", 2)
             event("TO_PICKUP", 3)
@@ -123,8 +149,6 @@ class PhysicalDemoTests(unittest.TestCase):
             state = web.update(lambda run: run.snapshot())
             self.assertEqual(state["task"]["event"], "CANCELED")
             self.assertFalse(state["task"]["cancel_pending"])
-            web.control("reset", task)
-            event("READY", 7)
             web.update(lambda run: run.history.append({"id": "LAB-previous"}))
             web.begin_reset()
             state = web.update(lambda run: run.snapshot())
