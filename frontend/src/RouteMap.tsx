@@ -260,7 +260,7 @@ function HardwareMarker({ run }: { run?: FleetRun }) {
   const progress = run?.progress;
   const atStand = progress === 'AT_STAND';
   const atCollection = progress === 'AT_COLLECTION' || progress === 'TO_STAND';
-  const [x, y] = atStand ? [450, 178] : atCollection ? [315, 178] : [315, 280];
+  const [x, y] = atStand ? [450, 82] : atCollection ? [146, 93] : [217, 280];
   return <g data-fleet-lane={hardwareTugId}><g className="hardware-map-tug map-tug" data-tug={hardwareTugId}
     data-label-width={run ? (run.flight.length + 6) * 7 : 28} aria-label={`Tug ${hardwareTugId}`} style={{ transform: `translate(${x}px, ${y}px)` }}>
     <rect x="-14" y="-9" width="28" height="18" rx="5" fill="#116e83" stroke="white"/>
@@ -343,10 +343,8 @@ export function RouteMap({ route, rows, task, tasks = [], selectedTaskId, outOfO
       <rect className="charger-pad" x="230" y="332" width="70" height="48" rx="9" />
       <text x="24" y="362" className="map-label">Charging station</text>
 
-      <path d="M315 280V178H470" className={focusHardware ? 'airside-route' : 'alternate-route'}
-        data-destination={focusHardware ? 'A2' : undefined}/>
-      <rect className="apron-zone baggage-zone" x="285" y="125" width="60" height="38" rx="8"/>
-      <text x="315" y="149" textAnchor="middle" className="map-label">BHS03</text>
+      <path d="M217 280H146V93H450L470 82" className={focusHardware ? 'airside-route' : 'alternate-route'}
+        data-destination={focusHardware ? 'A1' : undefined}/>
       <HardwareMarker run={hardware} />
       {vehicles.filter(({id}) => !outOfOperation?.has(id)).map(({id,movement,taskId}) =>
         <TugVehicle key={id} id={id} movement={movement} taskId={taskId}/>)}

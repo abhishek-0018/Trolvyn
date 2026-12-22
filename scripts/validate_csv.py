@@ -69,7 +69,7 @@ def timestamp(value, location, field):
     return parsed
 
 
-def validate_flights(rows, path, *, partial=False, physical=False):
+def validate_flights(rows, path, *, partial=False):
     first_ulds = {}
     flight_ids = {}
     stands = {}
@@ -83,9 +83,8 @@ def validate_flights(rows, path, *, partial=False, physical=False):
         require(row["operation"] in {"DEPARTURE", "ARRIVAL"}, location, "invalid flight operation")
         require(row["operation"] == operations.setdefault(case, row["operation"]), location,
                 "case has multiple operations")
-        collection = "BHS03" if physical else "BHS01"
-        require(row["stand"] in {"A1", "A2", "A3"} and row["collection"] == collection, location,
-                f"expected collection {collection} and stand A1, A2 or A3")
+        require(row["stand"] in {"A1", "A2", "A3"} and row["collection"] == "BHS01", location,
+                "expected collection BHS01 and stand A1, A2 or A3")
         require(row["stand"] == stands.setdefault(case, row["stand"]), location,
                 "case has multiple aircraft stands")
         require(row["priority"] in {"LOW", "MEDIUM", "HIGH"}, location, "invalid priority")
@@ -101,8 +100,7 @@ def validate_flights(rows, path, *, partial=False, physical=False):
         require(row["flight_id"] == flight_id, location, "case has multiple flight IDs")
         if case not in first_ulds:
             expected_uld = DEMO_TASKS[case][1]
-            if not physical:
-                require(row["uld_id"] == expected_uld, location, f"first ULD for {case} must be {expected_uld}")
+            require(row["uld_id"] == expected_uld, location, f"first ULD for {case} must be {expected_uld}")
             first_ulds[case] = uid
     expected_cases = list(DEMO_TASKS)
     if partial:

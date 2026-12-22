@@ -273,10 +273,9 @@ def create_server(address, store, routes_csv, token=None, replay=None, *, cloud=
                     if (not isinstance(flight, dict) or set(flight) != set(FLIGHT_COLUMNS)
                             or not all(isinstance(value, str) for value in flight.values())
                             or tuple(flight[key] for key in ("operation", "collection", "stand", "uld_ready"))
-                            != ("DEPARTURE", "BHS03", "A2", "true")
-                            or not flight["flight_id"].startswith("LABFL")):
-                        raise ValueError("Use a ready BHS03 to A2 departure with a LABFL flight ID.")
-                    validate_flights([("physical flight", flight)], "physical flight", partial=True, physical=True)
+                            != ("DEPARTURE", "BHS01", "A1", "true")):
+                        raise ValueError("Use a ready BHS01 to A1 departure.")
+                    validate_flights([("physical flight", flight)], "physical flight", partial=True)
                     return self.reply(200, task_id=physical_demo.prepare(flight))
                 if action == "launch" and bearer:
                     physical_demo.launch(body["task_id"])

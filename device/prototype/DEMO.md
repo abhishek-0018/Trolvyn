@@ -64,7 +64,7 @@ This uses a **separate local dashboard**, while the existing AWS dashboard keeps
 
 Use this workflow after the physical demo stack update is deployed. The local dashboard above remains a bench option.
 
-On the lab PC, copy **remote_sender.py**, **hardware_sender.py**, **flights.csv**, **tug.csv**, and **hardware_flights.csv** into the same folder. Both senders only need Python and an internet connection. Enter the replay token at the hidden prompt when asked. The PC does not use a device certificate in this workflow.
+On the lab PC, copy **remote_sender.py**, **hardware_sender.py**, **flights.csv**, and **tug.csv** into the same folder. Both senders only need Python and an internet connection. Enter the replay token at the hidden prompt when asked. The PC does not use a device certificate in this workflow.
 
 **Simulation** uses the cloud Tasks Overview and Live Tracking pages. With the motor supply off, run:
 
@@ -75,11 +75,11 @@ python .\remote_sender.py --flight-url https://dk3no3levtj8b.cloudfront.net/api/
 **Hardware demo** uses the same Tasks Overview, Live Tracking, Alerts, and Task Analysis pages as the replay. The device appears as tug T04. Flash both current sketches, test their MQTT and serial exchange with motor power off, and set the tug on the starting line. The ESP8266 must use its own active IoT certificate with Connect for `esp8266-lab01`, Subscribe and Receive for `lab/esp8266-lab01/commands`, and Publish for `lab/esp8266-lab01/events` and `lab/esp8266-lab01/sensors`. Provision that policy separately if needed. Then clear the route, enable the motor supply when ready, and run:
 
 ```powershell
-python .\hardware_sender.py --flights .\hardware_flights.csv
+python .\hardware_sender.py --flights .\flights.csv --flight-id FL101
 ```
 
-The hardware sender uses LABFL201 by default. Use `--flight-id LABFL202` or `--flight-id LABFL203` to run a different physical flight. The sender checks readiness before assigning BHS03 â†’ A2 to T04. The regular sender continues to use the original two CSVs. T04 appears on the same schematic as T01â€“T03. Its marker advances at confirmed route milestones. Loading and unloading are represented on the dashboard. T04 tasks and their alerts also appear in Dispatch Audit.
+The hardware sender selects the ready NORMAL departure FL101 from the shared flights.csv and checks readiness before assigning BHS01 to A1 to T04. The regular sender continues to use the original two CSVs. T04 appears on the same schematic as T01â€“T03. Its marker advances at confirmed route milestones. Loading and unloading are represented on the dashboard. T04 tasks and their alerts also appear in Dispatch Audit.
 
-The lab route is 400 cm to BHS03, a 10-second pause, then 400 cm to A2. T04 stops at A2 and reports delivery. Manually place it at the start before sending the next task. The dashboard requires no starting-position confirmation.
+The lab route is 400 cm to BHS01, a 10-second pause, then 400 cm to A1. T04 stops at A1 and reports delivery. Manually place it at the start before sending the next task. The dashboard requires no starting-position confirmation.
 
 After a cancel or fault, also reposition the tug before sending another task. Use the physical motor cutoff for an immediate stop. An admin can reset demo records after T04 finishes or stops. Reset sends no command to the tug.

@@ -32,7 +32,7 @@ static void finishLeg(long ticks) {
 }
 
 int main() {
-  const char *start = R"({"command":"START_TASK","command_id":"test-1","task_id":"LAB-test","collection":"BHS03","stand":"A2","pickup_mm":4000,"delivery_mm":4000,"pause_ms":10000})";
+  const char *start = R"({"command":"START_TASK","command_id":"test-1","task_id":"LAB-test","collection":"BHS01","stand":"A1","pickup_mm":4000,"delivery_mm":4000,"pause_ms":10000})";
   tofOk=true;
   command(start);
   assert(phase==Idle);
@@ -59,7 +59,7 @@ int main() {
   assert(host::espToNano.sent.rfind("M,0,0\n")==host::espToNano.sent.size()-6);
   rangeAt=millis();
   command(R"({"command":"PROBE","task_id":"LAB-next"})");
-  command(R"({"command":"START_TASK","command_id":"test-2","task_id":"LAB-next","collection":"BHS03","stand":"A2","pickup_mm":4000,"delivery_mm":4000,"pause_ms":10000})");
+  command(R"({"command":"START_TASK","command_id":"test-2","task_id":"LAB-next","collection":"BHS01","stand":"A1","pickup_mm":4000,"delivery_mm":4000,"pause_ms":10000})");
   assert(phase==Pickup);
   command(R"({"command":"CANCEL","task_id":"LAB-next"})");
   assert(phase==Canceled);

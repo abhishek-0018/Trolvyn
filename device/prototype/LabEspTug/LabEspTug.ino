@@ -157,7 +157,7 @@ void onCommand(char *topic,byte *bytes,unsigned int length) {
         !safeId(cmd,27) || !strcmp(cmd,lastStart) || (json["pickup_mm"] | 0)!=OUTBOUND_MM ||
         (json["delivery_mm"] | 0)!=OUTBOUND_MM || (json["pause_ms"] | 0)!=LOAD_MS ||
         !tofOk || millis()-rangeAt>500 || blocked ||
-        strcmp(json["collection"] | "", "BHS03") || strcmp(json["stand"] | "", "A2")) {
+        strcmp(json["collection"] | "", "BHS01") || strcmp(json["stand"] | "", "A1")) {
       report("REJECTED_START",id,frontMm); return;
     }
     strcpy(task,id); strcpy(lastStart,cmd); probe[0]='\0';
