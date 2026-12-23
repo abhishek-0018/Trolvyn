@@ -80,6 +80,6 @@ python .\hardware_sender.py --flights .\flights.csv --flight-id FL101
 
 The hardware sender selects the ready NORMAL departure FL101 from the shared flights.csv and checks readiness before assigning BHS01 to A1 to T04. The regular sender continues to use the original two CSVs. T04 appears on the same schematic as T01â€“T03. Its marker advances at confirmed route milestones. Loading and unloading are represented on the dashboard. T04 tasks and their alerts also appear in Dispatch Audit.
 
-The lab route is 400 cm to BHS01, a 10-second pause, then 400 cm to A1. T04 stops at A1 and reports delivery. Manually place it at the start before sending the next task. The dashboard requires no starting-position confirmation.
+The lab route is 200 cm to BHS01, a 10-second pause, then 200 cm to A1. T04 stops at A1 and reports delivery. Manually place it at the start before sending the next task. The dashboard requires no starting-position confirmation.
 
 After a cancel or fault, also reposition the tug before sending another task. Use the physical motor cutoff for an immediate stop. An admin can reset demo records after T04 finishes or stops. Reset sends no command to the tug.

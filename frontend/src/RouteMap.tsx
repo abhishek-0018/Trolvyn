@@ -276,6 +276,7 @@ export function RouteMap({ route, rows, task, tasks = [], selectedTaskId, outOfO
   const { state, tug, loading, unloading, carrying, delivered, position } = focus;
   const displayState = focus.missingReturn ? 'RETURNING' : state || task?.status;
   const destination = focusHardware ? hardware?.stand : task?.stand;
+  const hardwareRoute = focusHardware ? hardware?.route : undefined;
   const unit = tug?.tug_id || task?.tug_id || 'T01';
   const stateLabel = focus.returningAvailable ? state === 'RETURNING' ? 'Available · returning to tug stand' : 'Available after delivery'
     : displayState ? taskStatusLabel(displayState) : 'Awaiting telemetry';
@@ -355,7 +356,8 @@ export function RouteMap({ route, rows, task, tasks = [], selectedTaskId, outOfO
       </g>}
     </svg>
     <footer className="route-legend">
-      <span><i/> {task?.operation === 'ARRIVAL' ? `Route from ${destination} to baggage handling` : destination ? `Route to ${destination}` : 'Predefined routes'}</span>
+      <span><i/> {hardwareRoute ? `${hardwareRoute.pickup_mm / 1000} m to ${hardware?.collection} · ${hardwareRoute.pause_ms / 1000} s pickup · ${hardwareRoute.delivery_mm / 1000} m to ${destination}`
+        : task?.operation === 'ARRIVAL' ? `Route from ${destination} to baggage handling` : destination ? `Route to ${destination}` : 'Predefined routes'}</span>
       <strong aria-live="polite">{focusHardware ? hardware?.progress === 'AT_STAND' ? 'At aircraft stand' : hardware?.progress === 'AT_COLLECTION' ? 'At collection area' : ''
         : wrongUld ? 'Wrong ULD · skipping platform' : loading ? 'Loading ULD'
         : unloading ? 'Unloading ULD' : carrying ? 'ULD onboard' : delivered ? 'ULD delivered' : ''}</strong>

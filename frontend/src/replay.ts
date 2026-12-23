@@ -23,7 +23,7 @@ export type Task = TaskStatus & {
 export type RecordedAlert = {
   seq: number; traceId?: string; taskId: string; code: string; at?: string;
   acknowledgedAt?: string; acknowledgedBy?: string; resolvedAt?: string;
-  physical?: boolean; distanceMm?: number;
+  physical?: boolean; distanceMm?: number; detail?: string;
 };
 export type Route = {
   steps: { leg: string; dist_mm: string; turn_deg: string }[];

@@ -216,7 +216,7 @@ export function AdminDispatch() {
               <td>{task.status_detail ?? task.status}</td>
               <td><ul className="audit-acknowledgments">{fleet.alerts.filter(alert => alert.taskId === task.task_id).map(alert =>
                 <li key={alert.seq}>
-                  <strong>{alert.code.replaceAll('_', ' ')} · {alert.resolvedAt ? 'Resolved' : 'Active'}</strong>
+                  <strong>{alert.detail ?? alert.code.replaceAll('_', ' ')} · {alert.resolvedAt ? 'Resolved' : 'Active'}</strong>
                   {alert.at && <small>{time.format(new Date(alert.at))} IST</small>}
                   {alert.acknowledgedAt && <small>Acknowledged by {alert.acknowledgedBy} · {time.format(new Date(alert.acknowledgedAt))} IST</small>}
                 </li>)}</ul>{!task.alerts && '—'}</td>

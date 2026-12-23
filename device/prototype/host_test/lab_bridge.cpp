@@ -32,7 +32,7 @@ static void finishLeg(long ticks) {
 }
 
 int main() {
-  const char *start = R"({"command":"START_TASK","command_id":"test-1","task_id":"LAB-test","collection":"BHS01","stand":"A1","pickup_mm":4000,"delivery_mm":4000,"pause_ms":10000})";
+  const char *start = R"({"command":"START_TASK","command_id":"test-1","task_id":"LAB-test","collection":"BHS01","stand":"A1","pickup_mm":2000,"delivery_mm":2000,"pause_ms":10000})";
   tofOk=true;
   command(start);
   assert(phase==Idle);
@@ -43,7 +43,7 @@ int main() {
   ticksL=4; ticksR=0;
   drive();
   assert(host::espToNano.sent.find("M,88,112")!=std::string::npos);
-  ticksL=ticksR=targetTicks(4000);
+  ticksL=ticksR=targetTicks(2000);
   drive();
   assert(phase==Loading);
   host::now+=9999;
@@ -52,17 +52,27 @@ int main() {
   ++host::now;
   drive();
   assert(phase==Delivery);
-  finishLeg(targetTicks(4000));
+  finishLeg(targetTicks(2000));
   assert(phase==Idle);
   assert(host::espLog.find("AT_STAND LAB-test")!=std::string::npos);
   assert(host::espLog.find("READY LAB-test")!=std::string::npos);
   assert(host::espToNano.sent.rfind("M,0,0\n")==host::espToNano.sent.size()-6);
   rangeAt=millis();
   command(R"({"command":"PROBE","task_id":"LAB-next"})");
-  command(R"({"command":"START_TASK","command_id":"test-2","task_id":"LAB-next","collection":"BHS01","stand":"A1","pickup_mm":4000,"delivery_mm":4000,"pause_ms":10000})");
+  command(R"({"command":"START_TASK","command_id":"test-2","task_id":"LAB-next","collection":"BHS01","stand":"A1","pickup_mm":2000,"delivery_mm":2000,"pause_ms":10000})");
   assert(phase==Pickup);
   command(R"({"command":"CANCEL","task_id":"LAB-next"})");
   assert(phase==Canceled);
+  for (const char *side : {"left", "right", "both"}) {
+    head=count=0;
+    beginLeg(Pickup);
+    host::now+=1300;
+    if (!strcmp(side,"left")) ++ticksR;
+    if (!strcmp(side,"right")) ++ticksL;
+    drive();
+    assert(phase==Fault);
+    assert(!strcmp(queue[(head+count-1)%12].encoderSide,side));
+  }
   nano::setup();
   nanoFrame("M,0,0");
   nanoFrame("M,70,70");

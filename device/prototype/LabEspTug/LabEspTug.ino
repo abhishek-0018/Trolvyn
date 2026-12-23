@@ -19,7 +19,7 @@ const char EVENTS[]="lab/esp8266-lab01/events";
 const char SENSORS[]="lab/esp8266-lab01/sensors";
 constexpr double PI_VALUE=3.141592653589793;
 constexpr double TICKS_PER_MM=20.0/(PI_VALUE*64.0);
-constexpr long OUTBOUND_MM=4000;
+constexpr long OUTBOUND_MM=2000;
 constexpr unsigned long LOAD_MS=10000;
 long targetTicks(long distance) { return lround(distance*TICKS_PER_MM); }
 constexpr int PWM=100;
@@ -39,7 +39,7 @@ unsigned long startL,startR,prevL,prevR,progressL,progressR,loadAt,loadElapsed;
 unsigned long lastControl,lastTelemetry,lastConnect,probeUntil;
 char task[20]="", probe[20]="", lastStart[28]="";
 unsigned int sequence=0;
-struct Event { char id[20]; const char *name; unsigned int seq; int front; };
+struct Event { char id[20]; const char *name; unsigned int seq; int front; const char *encoderSide; const char *reason; };
 Event queue[12];
 byte head=0, count=0;
 
@@ -57,22 +57,22 @@ void readCounts(unsigned long &l,unsigned long &r) {
 }
 void stopMotor() { motor.print("M,0,0\n"); }
 
-void report(const char *name,const char *id,int front=-1) {
+void report(const char *name,const char *id,int front=-1,const char *encoderSide="",const char *reason="") {
   Serial.printf("%s %s\n",name,id);
   if (count==12) { Serial.println("Event buffer full"); return; }
   Event &event=queue[(head+count)%12];
   strcpy(event.id,id);
-  event.name=name; event.front=front; event.seq=sequence++;
+  event.name=name; event.front=front; event.encoderSide=encoderSide; event.reason=reason; event.seq=sequence++;
   ++count;
 }
 
 void publishEvents() {
   while (count && mqtt.connected()) {
     const Event &event=queue[head];
-    char payload[190];
+    char payload[272];
     snprintf(payload,sizeof(payload),
-             "{\"device_id\":\"%s\",\"task_id\":\"%s\",\"event\":\"%s\",\"seq\":%u,\"front_mm\":%d}",
-             DEVICE,event.id,event.name,event.seq,event.front);
+             "{\"device_id\":\"%s\",\"task_id\":\"%s\",\"event\":\"%s\",\"seq\":%u,\"front_mm\":%d,\"encoder_side\":\"%s\",\"reason\":\"%s\"}",
+             DEVICE,event.id,event.name,event.seq,event.front,event.encoderSide,event.reason);
     if (!mqtt.publish(EVENTS,payload,false)) return;
     head=(head+1)%12; --count;
   }
@@ -128,6 +128,12 @@ void readSensor() {
   }
 }
 
+const char *readinessIssue() {
+  if (!tofOk || millis()-rangeAt>500) return "sensor_unavailable";
+  if (blocked) return "obstacle";
+  return nullptr;
+}
+
 bool safeId(const char *id,size_t limit) {
   return *id && strlen(id)<=limit &&
          strspn(id,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")==strlen(id);
@@ -144,8 +150,8 @@ void onCommand(char *topic,byte *bytes,unsigned int length) {
   if (expires && (unsigned long)time(nullptr)>expires) return;
   if (!strcmp(verb,"PROBE")) {
     if (phase!=Idle && phase!=Canceled && phase!=Fault) { report("REJECTED_BUSY",id); return; }
-    if (!tofOk || millis()-rangeAt>500 || blocked) {
-      report("REJECTED_NOT_READY",id,frontMm); return;
+    if (const char *reason=readinessIssue()) {
+      report("REJECTED_NOT_READY",id,frontMm,"",reason); return;
     }
     phase=Idle;
     strcpy(probe,id);
@@ -153,10 +159,12 @@ void onCommand(char *topic,byte *bytes,unsigned int length) {
     report("READY_TO_START",id);
   } else if (!strcmp(verb,"START_TASK")) {
     const char *cmd=json["command_id"] | "";
+    if (const char *reason=readinessIssue()) {
+      report("REJECTED_START",id,frontMm,"",reason); return;
+    }
     if (phase!=Idle || strcmp(id,probe) || (long)(probeUntil-millis())<=0 ||
         !safeId(cmd,27) || !strcmp(cmd,lastStart) || (json["pickup_mm"] | 0)!=OUTBOUND_MM ||
         (json["delivery_mm"] | 0)!=OUTBOUND_MM || (json["pause_ms"] | 0)!=LOAD_MS ||
-        !tofOk || millis()-rangeAt>500 || blocked ||
         strcmp(json["collection"] | "", "BHS01") || strcmp(json["stand"] | "", "A1")) {
       report("REJECTED_START",id,frontMm); return;
     }
@@ -199,8 +207,13 @@ void drive() {
   }
   if (l!=prevL || a>=target) { prevL=l; progressL=now; }
   if (r!=prevR || b>=target) { prevR=r; progressR=now; }
-  if (now-progressL>1200 || now-progressR>1200) {
-    stopMotor(); phase=Fault; report("ENCODER_FAULT",task); return;
+  const bool leftStalled=now-progressL>1200;
+  const bool rightStalled=now-progressR>1200;
+  if (leftStalled || rightStalled) {
+    stopMotor();
+    phase=Fault;
+    report("ENCODER_FAULT",task,-1,leftStalled && rightStalled ? "both" : leftStalled ? "left" : "right");
+    return;
   }
   int base=(frontMm<SLOW_MM) ? SLOW_PWM : PWM;     // slow down near an obstacle
   int correction=constrain((int)((a-b)*3),-30,30);

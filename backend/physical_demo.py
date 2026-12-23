@@ -9,6 +9,7 @@ from uuid import uuid4
 
 PREFIX = "lab/esp8266-lab01"
 DEVICE = "esp8266-lab01"
+HOSTED_ROUTE = {"pickup_mm": 2000, "pause_ms": 10000, "delivery_mm": 2000}
 PHASES = {
     "TASK_ACCEPTED": "Tug acknowledged",
     "TO_PICKUP": "Going to collection area",
@@ -30,8 +31,19 @@ PAUSES = {"OBSTACLE_STOP", "SENSOR_STOP", "LINK_STOP", "OPERATOR_STOP"}
 TERMINAL = {"CANCELED", "ENCODER_FAULT", "START_REJECTED", "COMPLETE", "READY"}
 ACK_TIMEOUT = "TUG_ACK_TIMEOUT"
 READY_TIMEOUT = "TUG_READY_TIMEOUT"
-ALERTS = {"OBSTACLE_STOP": "OBSTACLE", "ENCODER_FAULT": "ENCODER_L_FAULT",
+ALERTS = {"OBSTACLE_STOP": "OBSTACLE", "ENCODER_FAULT": "ENCODER_FAULT",
           "SENSOR_STOP": "SENSOR_STOP", "LINK_STOP": "LINK_STOP"}
+
+
+ENCODER_DETAILS = {
+    "left": "Left encoder stopped counting",
+    "right": "Right encoder stopped counting",
+    "both": "Both encoders stopped counting",
+}
+REFUSAL_DETAILS = {
+    "sensor_unavailable": "Front distance sensor unavailable",
+    "obstacle": "Obstacle detected in front of the tug",
+}
 
 
 def timestamp():
@@ -221,7 +233,7 @@ class HardwareRun:
                 if self.progress == "AT_STAND" and not self.task.get("outcome"):
                     self.timed_unload = time.time() + 3
                 for alert in self.task.get("alerts", []):
-                    if alert["code"] != "ENCODER_L_FAULT" and not alert.get("resolved_at"):
+                    if alert["code"] not in {"ENCODER_L_FAULT", "ENCODER_FAULT"} and not alert.get("resolved_at"):
                         alert["resolved_at"] = timestamp()
                 self.record("Unloading complete (simulated) — task complete" if self.task.get("outcome") == "COMPLETE"
                             else "Resumed — " + PHASES.get(self.progress, "task underway"))
@@ -239,8 +251,12 @@ class HardwareRun:
                 elif state == "":
                     self.task["event"] = "START_REJECTED"
                 code = "TUG_BUSY" if name == "REJECTED_BUSY" else "TUG_NOT_READY"
-                self.task.setdefault("alerts", []).append({"seq": seq, "code": code, "at": timestamp()})
-                self.record("Start refused by tug — " + name.removeprefix("REJECTED_").lower())
+                reason = data.get("reason")
+                detail = REFUSAL_DETAILS.get(reason) if isinstance(reason, str) else None
+                detail = detail or ("Tug is busy" if code == "TUG_BUSY" else "Tug did not accept the request")
+                self.task.setdefault("alerts", []).append(
+                    {"seq": seq, "code": code, "at": timestamp(), "detail": detail})
+                self.record("Start refused by tug — " + detail)
                 return
             else:
                 return
@@ -250,13 +266,22 @@ class HardwareRun:
                     if alert["code"] in {ACK_TIMEOUT, "TUG_NOT_READY", "TUG_BUSY"}:
                         alert.setdefault("resolved_at", timestamp())
             distance = data.get("front_mm")
+            detail = PHASES[name]
+            side = data.get("encoder_side")
+            if name == "ENCODER_FAULT":
+                detail = ENCODER_DETAILS.get(side, "Encoder stopped counting · side unknown") if isinstance(side, str) else "Encoder stopped counting · side unknown"
+            if name == "OBSTACLE_STOP" and isinstance(distance, int) and distance >= 0:
+                detail += f" · {distance} mm ahead"
             if name in ALERTS:
                 alerts = self.task.setdefault("alerts", [])
-                alerts.append({"seq": seq, "code": ALERTS[name], "at": timestamp(),
-                               "distance_mm": distance if isinstance(distance, int) else None})
+                alert = {"seq": seq, "code": ALERTS[name], "at": timestamp(), "detail": detail}
+                if isinstance(distance, int) and distance >= 0:
+                    alert["distance_mm"] = distance
+                if name == "ENCODER_FAULT" and isinstance(side, str) and side in ENCODER_DETAILS:
+                    alert["encoder_side"] = side
+                alerts.append(alert)
                 del alerts[:-30]
-            suffix = f" ({distance} mm)" if name == "OBSTACLE_STOP" and isinstance(distance, int) else ""
-            self.record(PHASES[name] + suffix)
+            self.record(detail)
             self.advance_deferred()
 
     def advance_deferred(self):
@@ -339,7 +364,7 @@ class CloudPhysicalDemo:
                 run.history = [previous, *run.history[:7]]
             run.task = {"id": task_id, "flight": flight["flight_id"], "uld": flight["uld_id"],
                         "collection": flight["collection"], "stand": flight["stand"],
-                        "etd": flight.get("etd"), "fixed_route": True,
+                        "etd": flight.get("etd"), "fixed_route": True, "route": HOSTED_ROUTE.copy(),
                         "event": "PREPARING", "cancel_pending": False, "probe_deadline": time.time() + 12}
             run.progress = ""
             run.seen.clear()
@@ -361,8 +386,8 @@ class CloudPhysicalDemo:
             run.task["ack_deadline"] = time.time() + 10
             run.publish({"command": "START_TASK", "task_id": task_id, "command_id": task_id,
                          "collection": run.task["collection"], "stand": run.task["stand"],
-                         "uld_id": run.task["uld"], "pickup_mm": 4000, "pause_ms": 10000,
-                         "delivery_mm": 4000, "expires_at": int(time.time()) + 8})
+                         "uld_id": run.task["uld"], **run.task.get("route", HOSTED_ROUTE),
+                         "expires_at": int(time.time()) + 8})
         return self.update(apply)
 
     def begin_reset(self):

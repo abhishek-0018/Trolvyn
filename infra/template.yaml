@@ -138,7 +138,7 @@ Resources:
       TopicRulePayload:
         AwsIotSqlVersion: '2016-03-23'
         RuleDisabled: false
-        Sql: "SELECT device_id, task_id, event, seq, front_mm, topic(2) AS source_device FROM 'lab/esp8266-lab01/events'"
+        Sql: "SELECT device_id, task_id, event, seq, front_mm, encoder_side, reason, topic(2) AS source_device FROM 'lab/esp8266-lab01/events'"
         Actions: [{ Lambda: { FunctionArn: !GetAtt TelemetryFunction.Arn } }]
   PhysicalInvoke:
     Type: AWS::Lambda::Permission
@@ -280,7 +280,7 @@ Resources:
         ViewerCertificate: { CloudFrontDefaultCertificate: true }
         Origins:
           - Id: trolvyn-ec2
-            DomainName: !GetAtt ApplicationInstance.PublicDnsName
+            DomainName: !GetAtt AppTugDiagnosticsInstance.PublicDnsName
             CustomOriginConfig: { HTTPPort: 8080, OriginProtocolPolicy: http-only }
             OriginCustomHeaders:
               - HeaderName: X-Trolvyn-Origin
@@ -359,7 +359,7 @@ Resources:
   AppProfile:
     Type: AWS::IAM::InstanceProfile
     Properties: { Roles: [!Ref AppRole] }
-  ApplicationInstance:
+  AppTugDiagnosticsInstance:
     Type: AWS::EC2::Instance
     CreationPolicy:
       ResourceSignal: { Count: 1, Timeout: PT20M }
@@ -382,7 +382,7 @@ Resources:
           #!/bin/bash
           set -euo pipefail
           dnf install -y aws-cfn-bootstrap
-          trap '/opt/aws/bin/cfn-signal -e $? --stack "${AWS::StackName}" --resource ApplicationInstance --region "${AWS::Region}"' EXIT
+          trap '/opt/aws/bin/cfn-signal -e $? --stack "${AWS::StackName}" --resource AppTugDiagnosticsInstance --region "${AWS::Region}"' EXIT
           export AWS_DEFAULT_REGION='${AWS::Region}'
           install -d /opt/trolvyn
           aws s3 cp 's3://${ArtifactBucket}/${ReleaseKey}' /opt/trolvyn/release.tar.gz
@@ -431,5 +431,5 @@ Outputs:
   IotEndpoint: { Value: !Ref IotEndpoint }
   IotDataTopic: { Value: trolvyn/T01/data }
   UserPoolId: { Value: !Ref DashboardUsers }
-  InstanceId: { Value: !Ref ApplicationInstance }
+  InstanceId: { Value: !Ref AppTugDiagnosticsInstance }
   AdminUrl: { Value: !Sub 'https://${Dashboard.DomainName}/admin' }

@@ -55,6 +55,24 @@ class PhysicalDemoTests(unittest.TestCase):
             self.assertIsNone(self.run.task)
             self.assertEqual(self.published, commands_before_reset)
 
+    def test_encoder_fault_reports_the_stalled_side(self):
+        cases = (("left", "Left encoder stopped counting"),
+                 ("right", "Right encoder stopped counting"),
+                 ("both", "Both encoders stopped counting"),
+                 (None, "Encoder stopped counting · side unknown"))
+        for side, detail in cases:
+            with self.subTest(side=side):
+                self.setUp()
+                self.event("TASK_ACCEPTED", 1)
+                self.event("TO_PICKUP", 2)
+                self.event("ENCODER_FAULT", 3, encoder_side=side)
+                task = self.run.snapshot()["task"]
+                self.assertEqual(task["status"], detail)
+                alert = task["alerts"][0]
+                self.assertEqual(alert["code"], "ENCODER_FAULT")
+                self.assertEqual(alert["detail"], detail)
+                self.assertEqual(alert.get("encoder_side"), side)
+
     def test_cancel_waits_for_device_and_ignores_late_progress(self):
         self.event("TASK_ACCEPTED", 1)
         self.run.action("CANCEL")
@@ -128,8 +146,8 @@ class PhysicalDemoTests(unittest.TestCase):
             event("READY_TO_START", 1)
             web.launch(task)
             self.assertEqual(published[-1]["command"], "START_TASK")
-            self.assertEqual(published[-1]["pickup_mm"], 4000)
-            self.assertEqual(published[-1]["delivery_mm"], 4000)
+            self.assertEqual(published[-1]["pickup_mm"], 2000)
+            self.assertEqual(published[-1]["delivery_mm"], 2000)
             with self.assertRaisesRegex(ValueError, "Stop T04 or wait"):
                 web.begin_reset()
             event("TASK_ACCEPTED", 2)

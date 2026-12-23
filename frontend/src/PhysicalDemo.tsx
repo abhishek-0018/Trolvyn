@@ -7,8 +7,9 @@ const stopped = ['OBSTACLE_STOP', 'SENSOR_STOP', 'LINK_STOP', 'OPERATOR_STOP'];
 export type FleetRun = {
   id: string; flight: string; uld: string; collection: string; stand: string;
   event: string; status: string; progress?: string; outcome?: string; etd?: string;
+  route?: { pickup_mm: number; pause_ms: number; delivery_mm: number };
   returning?: boolean; delivered_at?: string; updated_at?: string; outcome_at?: string; cancel_pending: boolean; timeline?: string[];
-  alerts?: { seq: number; code: string; at: string; distance_mm?: number | null; resolved_at?: string;
+  alerts?: { seq: number; code: string; at: string; detail?: string; distance_mm?: number | null; resolved_at?: string;
     acknowledged_at?: string; acknowledged_by?: string }[];
 };
 type Status = { task: FleetRun | null; history?: FleetRun[] };
@@ -87,7 +88,9 @@ export function fleetRecords(data?: Status) {
   const alerts: RecordedAlert[] = runs.flatMap(run => (run.alerts ?? []).map(alert => ({
     seq: alert.seq, code: alert.code, taskId: run.id, at: alert.at, resolvedAt: alert.resolved_at,
     acknowledgedAt: alert.acknowledged_at, acknowledgedBy: alert.acknowledged_by,
-    physical: true, distanceMm: alert.distance_mm ?? undefined,
+    physical: true,
+    detail: alert.detail ?? (alert.code === 'ENCODER_L_FAULT' ? 'Encoder stopped counting · side unknown' : undefined),
+    distanceMm: alert.distance_mm ?? undefined,
   })));
   return { tasks, alerts, runs };
 }

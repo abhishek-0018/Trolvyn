@@ -31,6 +31,10 @@ const alertDetails: Record<string, { title: string; cause: string; impact: strin
     title: 'Assigned ULD missing', cause: 'The tug checked the baggage slots and found no matching ULD.',
     impact: 'The tug returns without delivering the load. Ground staff need to locate the ULD before another attempt.',
   },
+  ENCODER_FAULT: {
+    title: 'Tug drive encoder fault', cause: 'A wheel stopped reporting encoder pulses during travel.',
+    impact: 'T04 remains stopped. Check the tug and cancel the task before retrying.',
+  },
   ENCODER_L_FAULT: {
     title: 'Tug drive encoder fault', cause: 'The left encoder stopped counting while the right encoder continued.',
     impact: 'The tug stops and is taken out of operation. An unfinished task waits for another eligible tug.',
@@ -121,7 +125,7 @@ export function AlertsPage({ tasks, alerts, canAcknowledge }: {
           : task?.status === 'RETURNING' ? 'Ended without delivery' : task?.status === 'QUEUED' ? 'Awaiting assignment'
           : task ? taskStatusLabel(task.status) : undefined;
         return <details className="workspace-card alert-card" key={`${alert.taskId}:${alert.seq}:${alert.traceId}`}>
-          <summary><span><strong>{explanation?.title ?? alert.code.replaceAll('_', ' ')}</strong>
+          <summary><span><strong>{alert.detail ?? explanation?.title ?? alert.code.replaceAll('_', ' ')}</strong>
             <small>{alert.taskId}{task?.flight_id && ` · ${task.flight_id}`}{task?.stand && ` · ${task.stand}`}</small></span>
             <span className="alert-state" data-recovered={Boolean(alert.resolvedAt)}>{alert.resolvedAt ? 'Resolved' : 'Active'}</span>
             {alert.at && Number.isFinite(Date.parse(alert.at)) && <time dateTime={alert.at}>{istTime.format(Date.parse(alert.at))} IST</time>}
@@ -129,7 +133,7 @@ export function AlertsPage({ tasks, alerts, canAcknowledge }: {
           <div className="alert-detail">
             {alert.resolvedAt && <p>Recovery recorded at <time dateTime={alert.resolvedAt}>
               {istTime.format(Date.parse(alert.resolvedAt))} IST</time></p>}
-            <section><h2>What happened</h2><p>{explanation?.cause ?? 'The tug reported this alert.'}</p></section>
+            <section><h2>What happened</h2><p>{alert.detail ?? explanation?.cause ?? 'The tug reported this alert.'}</p></section>
             {alert.distanceMm !== undefined && <p>Distance at stop <strong>{alert.distanceMm} mm</strong></p>}
             <section><h2>Operational impact</h2><p>{explanation?.impact ?? 'Review this task and its latest status.'}</p></section>
             {state && <p>Current task status <strong>{state}</strong></p>}
